@@ -48,7 +48,8 @@ enum ControlId {
     ID_CHK_THREE_COLORS,
     ID_BTN_GRAD_C1,
     ID_BTN_GRAD_C2,
-    ID_BTN_GRAD_C3
+    ID_BTN_GRAD_C3,
+    ID_BTN_TAB_COLOR
 };
 
 enum TabId {
@@ -91,7 +92,7 @@ struct AppState {
     COLORREF grad_c1 = RGB(24, 28, 54);
     COLORREF grad_c2 = RGB(48, 34, 86);
     COLORREF grad_c3 = RGB(18, 68, 92);
-    COLORREF sidebar_color = RGB(16, 17, 25);
+    COLORREF tab_color = RGB(42, 48, 82);
 
     ParticleShape shape = SHAPE_CIRCLE;
     int bg_count = 45;
@@ -110,7 +111,6 @@ struct AppState {
     std::vector<Particle> overlay_particles;
 
     ULONG_PTR gdiplus_token = 0;
-    HBRUSH hbr_sidebar = nullptr;
     HFONT hfont_title = nullptr;
     HFONT hfont_normal = nullptr;
     HFONT hfont_small = nullptr;
@@ -136,6 +136,7 @@ struct AppState {
     HWND btn_grad_c1 = nullptr;
     HWND btn_grad_c2 = nullptr;
     HWND btn_grad_c3 = nullptr;
+    HWND btn_tab_color = nullptr;
 
     HWND chk_temp = nullptr;
     HWND chk_dns = nullptr;
@@ -143,6 +144,13 @@ struct AppState {
     HWND chk_cursor = nullptr;
     HWND chk_overlay = nullptr;
     HWND nav_btns[5]{};
+    const wchar_t* nav_labels[5] = {
+        L"Очистка TEMP",
+        L"Сброс DNS",
+        L"Частицы (фон)",
+        L"След курсора",
+        L"Цвет фона"
+    };
 } g;
 
 struct CleanStats {
@@ -199,6 +207,13 @@ std::wstring format_mb(std::uintmax_t bytes) {
 
 Color to_gp(COLORREF c, BYTE alpha) {
     return Color(alpha, GetRValue(c), GetGValue(c), GetBValue(c));
+}
+
+COLORREF shift_color(COLORREF c, int delta) {
+    int r = std::clamp(static_cast<int>(GetRValue(c)) + delta, 0, 255);
+    int gr = std::clamp(static_cast<int>(GetGValue(c)) + delta, 0, 255);
+    int b = std::clamp(static_cast<int>(GetBValue(c)) + delta, 0, 255);
+    return RGB(r, gr, b);
 }
 
 bool pick_color_dialog(HWND hwnd, COLORREF& target) {
@@ -260,14 +275,35 @@ void draw_shape(Graphics& gr, const Particle& p, ParticleShape shape, BYTE alpha
     gr.Restore(state);
 }
 
+void draw_window_background(Graphics& gr, int w, int h) {
+    if (g.en_gradient) {
+        if (g.use_three_colors) {
+            int mid = w / 2;
+            LinearGradientBrush g1(Point(0, 0), Point(mid, h),
+                                   to_gp(g.grad_c1, 255), to_gp(g.grad_c2, 255));
+            LinearGradientBrush g2(Point(mid, 0), Point(w, h),
+                                   to_gp(g.grad_c2, 255), to_gp(g.grad_c3, 255));
+            gr.FillRectangle(&g1, 0, 0, mid, h);
+            gr.FillRectangle(&g2, mid, 0, w - mid, h);
+        } else {
+            LinearGradientBrush g1(Point(0, 0), Point(w, h),
+                                   to_gp(g.grad_c1, 255), to_gp(g.grad_c2, 255));
+            gr.FillRectangle(&g1, 0, 0, w, h);
+        }
+    } else {
+        SolidBrush solid(to_gp(g.grad_c1, 255));
+        gr.FillRectangle(&solid, 0, 0, w, h);
+    }
+}
+
 void sync_bg_particles(int width, int height) {
-    int area_w = (std::max)(200, width - 240);
+    int area_w = (std::max)(240, width);
     int area_h = (std::max)(200, height);
     float speed_factor = g.bg_speed / 40.0f;
 
     while (static_cast<int>(g.bg_particles.size()) < g.bg_count) {
         Particle p{};
-        p.x = static_cast<float>(rand() % area_w + 240);
+        p.x = static_cast<float>(rand() % area_w);
         p.y = static_cast<float>(rand() % area_h);
         float dx = ((rand() % 100) / 100.0f - 0.5f) * 1.4f;
         float dy = ((rand() % 100) / 100.0f - 0.5f) * 1.4f;
@@ -311,7 +347,7 @@ void init_overlay_particles() {
 }
 
 void spawn_cursor_particle(int x, int y) {
-    if (!g.en_cursor || x < 240) return;
+    if (!g.en_cursor) return;
     if (g.cursor_particles.size() > 260) return;
 
     float speed_factor = g.cur_speed / 45.0f;
@@ -341,7 +377,7 @@ void update_particles(int width, int height) {
             p.x += p.vx * (0.35f + 0.65f * bg_speed_factor);
             p.y += p.vy * (0.35f + 0.65f * bg_speed_factor);
             p.angle += p.spin * bg_speed_factor;
-            if (p.x < 240) { p.x = 240.0f; p.vx = std::abs(p.vx); }
+            if (p.x < 0) { p.x = 0.0f; p.vx = std::abs(p.vx); }
             if (p.x > width) { p.x = static_cast<float>(width); p.vx = -std::abs(p.vx); }
             if (p.y < 0) { p.y = 0.0f; p.vy = std::abs(p.vy); }
             if (p.y > height) { p.y = static_cast<float>(height); p.vy = -std::abs(p.vy); }
@@ -457,6 +493,7 @@ void update_tab_visibility() {
     ShowWindow(g.btn_grad_c1, t_tab ? SW_SHOW : SW_HIDE);
     ShowWindow(g.btn_grad_c2, t_tab ? SW_SHOW : SW_HIDE);
     ShowWindow(g.btn_grad_c3, (t_tab && g.use_three_colors) ? SW_SHOW : SW_HIDE);
+    ShowWindow(g.btn_tab_color, t_tab ? SW_SHOW : SW_HIDE);
 }
 
 void execute_optimization(HWND hwnd) {
@@ -504,7 +541,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE: {
         g.main_hwnd = hwnd;
         srand(static_cast<unsigned>(time(nullptr)));
-        g.hbr_sidebar = CreateSolidBrush(g.sidebar_color);
 
         g.hfont_title = CreateFontW(26, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -516,22 +552,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                     CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
 
-        const wchar_t* labels[] = {
-            L"Очистка TEMP",
-            L"Сброс DNS",
-            L"Частицы (фон)",
-            L"След курсора",
-            L"Цвет фона"
-        };
-        int nav_ids[] = { ID_NAV_TEMP, ID_NAV_DNS, ID_NAV_PARTICLES, ID_NAV_CURSOR, ID_NAV_THEME };
+        int nav_ids[5] = { ID_NAV_TEMP, ID_NAV_DNS, ID_NAV_PARTICLES, ID_NAV_CURSOR, ID_NAV_THEME };
 
         for (int i = 0; i < 5; ++i) {
             int y = 75 + i * 48;
             g.nav_btns[i] = CreateWindowW(
-                L"BUTTON", labels[i],
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                L"BUTTON", g.nav_labels[i],
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
                 16, y, 162, 36, hwnd, (HMENU)(INT_PTR)nav_ids[i], nullptr, nullptr);
-            SendMessageW(g.nav_btns[i], WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
         }
 
         g.chk_temp = CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
@@ -599,15 +627,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SendMessageW(g.chk_three_colors, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
 
         g.btn_grad_c1 = CreateWindowW(L"BUTTON", L"Цвет 1...", WS_CHILD | BS_PUSHBUTTON,
-                                      270, 230, 150, 38, hwnd, (HMENU)ID_BTN_GRAD_C1, nullptr, nullptr);
+                                      270, 228, 150, 36, hwnd, (HMENU)ID_BTN_GRAD_C1, nullptr, nullptr);
         g.btn_grad_c2 = CreateWindowW(L"BUTTON", L"Цвет 2...", WS_CHILD | BS_PUSHBUTTON,
-                                      435, 230, 150, 38, hwnd, (HMENU)ID_BTN_GRAD_C2, nullptr, nullptr);
+                                      435, 228, 150, 36, hwnd, (HMENU)ID_BTN_GRAD_C2, nullptr, nullptr);
         g.btn_grad_c3 = CreateWindowW(L"BUTTON", L"Цвет 3...", WS_CHILD | BS_PUSHBUTTON,
-                                      270, 282, 150, 38, hwnd, (HMENU)ID_BTN_GRAD_C3, nullptr, nullptr);
+                                      270, 276, 150, 36, hwnd, (HMENU)ID_BTN_GRAD_C3, nullptr, nullptr);
+        g.btn_tab_color = CreateWindowW(L"BUTTON", L"Цвет вкладок...", WS_CHILD | BS_PUSHBUTTON,
+                                      435, 276, 150, 36, hwnd, (HMENU)ID_BTN_TAB_COLOR, nullptr, nullptr);
 
         SendMessageW(g.btn_grad_c1, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
         SendMessageW(g.btn_grad_c2, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
         SendMessageW(g.btn_grad_c3, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
+        SendMessageW(g.btn_tab_color, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
 
         WNDCLASSW owc{};
         owc.lpfnWndProc = OverlayProc;
@@ -628,6 +659,41 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         SetTimer(hwnd, 1, 16, nullptr);
         return 0;
+    }
+
+    case WM_DRAWITEM: {
+        auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+        if (dis->CtlID >= ID_NAV_TEMP && dis->CtlID <= ID_NAV_THEME) {
+            int idx = static_cast<int>(dis->CtlID - ID_NAV_TEMP);
+            bool active = (static_cast<int>(g.current_tab) == idx);
+
+            COLORREF fill = active ? shift_color(g.tab_color, 34) : g.tab_color;
+            if (dis->itemState & ODS_SELECTED) {
+                fill = shift_color(g.tab_color, -18);
+            }
+
+            HBRUSH br = CreateSolidBrush(fill);
+            FillRect(dis->hDC, &dis->rcItem, br);
+            DeleteObject(br);
+
+            HPEN border_pen = CreatePen(PS_SOLID, active ? 2 : 1,
+                                        active ? RGB(196, 181, 253) : shift_color(g.tab_color, 55));
+            HGDIOBJ old_pen = SelectObject(dis->hDC, border_pen);
+            HGDIOBJ old_br = SelectObject(dis->hDC, GetStockObject(NULL_BRUSH));
+            Rectangle(dis->hDC, dis->rcItem.left, dis->rcItem.top, dis->rcItem.right, dis->rcItem.bottom);
+            SelectObject(dis->hDC, old_br);
+            SelectObject(dis->hDC, old_pen);
+            DeleteObject(border_pen);
+
+            SetBkMode(dis->hDC, TRANSPARENT);
+            SetTextColor(dis->hDC, RGB(248, 250, 252));
+            SelectObject(dis->hDC, g.hfont_small);
+            RECT txt_rc = dis->rcItem;
+            txt_rc.left += 12;
+            DrawTextW(dis->hDC, g.nav_labels[idx], -1, &txt_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            return TRUE;
+        }
+        break;
     }
 
     case WM_HSCROLL: {
@@ -702,6 +768,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (pick_color_dialog(hwnd, g.grad_c2)) InvalidateRect(hwnd, nullptr, TRUE);
         } else if (id == ID_BTN_GRAD_C3) {
             if (pick_color_dialog(hwnd, g.grad_c3)) InvalidateRect(hwnd, nullptr, TRUE);
+        } else if (id == ID_BTN_TAB_COLOR) {
+            if (pick_color_dialog(hwnd, g.tab_color)) InvalidateRect(hwnd, nullptr, TRUE);
         } else if (id == ID_BTN_RUN_CLEAN) {
             execute_optimization(hwnd);
         }
@@ -718,8 +786,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         GetClientRect(hwnd, &rc);
         update_particles(static_cast<int>(rc.right), static_cast<int>(rc.bottom));
 
-        RECT right_area = { 240, 0, rc.right, rc.bottom };
-        InvalidateRect(hwnd, &right_area, FALSE);
+        InvalidateRect(hwnd, nullptr, FALSE);
 
         if (g.en_overlay) {
             render_overlay();
@@ -742,30 +809,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         Graphics gr(mem_dc);
         gr.SetSmoothingMode(SmoothingModeAntiAlias);
 
-        int w_area = (std::max)(1, w - 240);
-        if (g.en_gradient) {
-            if (g.use_three_colors) {
-                int mid = 240 + w_area / 2;
-                LinearGradientBrush g1(Point(240, 0), Point(mid, h),
-                                       to_gp(g.grad_c1, 255), to_gp(g.grad_c2, 255));
-                LinearGradientBrush g2(Point(mid, 0), Point(w, h),
-                                       to_gp(g.grad_c2, 255), to_gp(g.grad_c3, 255));
-                gr.FillRectangle(&g1, 240, 0, mid - 240, h);
-                gr.FillRectangle(&g2, mid, 0, w - mid, h);
-            } else {
-                LinearGradientBrush g1(Point(240, 0), Point(w, h),
-                                       to_gp(g.grad_c1, 255), to_gp(g.grad_c2, 255));
-                gr.FillRectangle(&g1, 240, 0, w_area, h);
-            }
-        } else {
-            SolidBrush solid(to_gp(g.grad_c1, 255));
-            gr.FillRectangle(&solid, 240, 0, w_area, h);
-        }
+        // Единый фон для всего окна (включая левый столбец)
+        draw_window_background(gr, w, h);
 
-        RECT side_rc = { 0, 0, 240, rc.bottom };
-        FillRect(mem_dc, &side_rc, g.hbr_sidebar);
-
-        Pen div_pen(Color(90, 148, 163, 184), 1.0f);
+        // Тонкий разделитель между сайдбаром и рабочей зоной
+        Pen div_pen(Color(110, 226, 232, 240), 1.0f);
         gr.DrawLine(&div_pen, 240.0f, 0.0f, 240.0f, static_cast<float>(h));
 
         if (g.en_particles) {
@@ -783,7 +831,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         SetBkMode(mem_dc, TRANSPARENT);
-        SetTextColor(mem_dc, RGB(240, 242, 250));
+        SetTextColor(mem_dc, RGB(248, 250, 252));
         SelectObject(mem_dc, g.hfont_title);
         TextOutW(mem_dc, 22, 24, L"WinClean", 8);
 
@@ -806,8 +854,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             desc = L"Настройка плотности, яркости, скорости и цвета следа.";
             break;
         case TAB_THEME:
-            title = L"Градиент фона";
-            desc = L"Постоянный градиент из 2 или 3 выбранных цветов.";
+            title = L"Градиент и вкладки";
+            desc = L"Постоянный градиент из 2–3 цветов и цвет кнопок слева.";
             break;
         }
 
@@ -815,7 +863,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SelectObject(mem_dc, g.hfont_title);
         TextOutW(mem_dc, 270, 44, title.c_str(), static_cast<int>(title.size()));
 
-        SetTextColor(mem_dc, RGB(203, 213, 225));
+        SetTextColor(mem_dc, RGB(226, 232, 240));
         SelectObject(mem_dc, g.hfont_normal);
         TextOutW(mem_dc, 270, 88, desc.c_str(), static_cast<int>(desc.size()));
 
@@ -851,7 +899,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         KillTimer(hwnd, 1);
         if (g.overlay_hwnd) DestroyWindow(g.overlay_hwnd);
-        if (g.hbr_sidebar) DeleteObject(g.hbr_sidebar);
         if (g.hfont_title) DeleteObject(g.hfont_title);
         if (g.hfont_normal) DeleteObject(g.hfont_normal);
         if (g.hfont_small) DeleteObject(g.hfont_small);
