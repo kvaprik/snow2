@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -24,12 +25,15 @@ enum ControlId {
     ID_NAV_PARTICLES,
     ID_NAV_CURSOR,
     ID_NAV_THEME,
+    ID_NAV_WIDGET,
 
     ID_CHK_TEMP = 201,
     ID_CHK_DNS,
     ID_CHK_PARTICLES,
     ID_CHK_CURSOR,
+    ID_CHK_WIDGET,
     ID_CHK_OVERLAY,
+    ID_CHK_CURSOR_OVERLAY,
 
     ID_BTN_RUN_CLEAN = 301,
 
@@ -49,7 +53,14 @@ enum ControlId {
     ID_BTN_GRAD_C1,
     ID_BTN_GRAD_C2,
     ID_BTN_GRAD_C3,
-    ID_BTN_TAB_COLOR
+    ID_BTN_TAB_COLOR,
+
+    ID_CMB_WIDGET_PRESET = 480,
+    ID_BTN_WIDGET_BROWSE,
+    ID_TRK_WIDGET_X,
+    ID_TRK_WIDGET_Y,
+    ID_TRK_WIDGET_SCALE,
+    ID_TRK_WIDGET_ALPHA
 };
 
 enum TabId {
@@ -57,7 +68,8 @@ enum TabId {
     TAB_DNS,
     TAB_PARTICLES,
     TAB_CURSOR,
-    TAB_THEME
+    TAB_THEME,
+    TAB_WIDGET
 };
 
 enum ParticleShape {
@@ -85,7 +97,9 @@ struct AppState {
     bool en_dns = true;
     bool en_particles = true;
     bool en_cursor = true;
+    bool en_widget = false;
     bool en_overlay = false;
+    bool en_cursor_overlay = false;
 
     bool en_gradient = true;
     bool use_three_colors = true;
@@ -105,10 +119,20 @@ struct AppState {
     int cur_speed = 50;
     COLORREF cur_color = RGB(196, 181, 253);
 
+    int widget_preset = 1; // 0 = свой файл, 1..4 = пресеты
+    int widget_x_pct = 78; // 0..100% экрана
+    int widget_y_pct = 62; // 0..100% экрана
+    int widget_scale = 55; // 20..200%
+    int widget_alpha = 90; // 10..100%
+    std::wstring widget_custom_path;
+    std::unique_ptr<Image> widget_image;
+
+    POINT last_screen_cursor{ -9999, -9999 };
     std::wstring status_text = L"Готово. Выбери раздел слева.";
     std::vector<Particle> bg_particles;
     std::vector<Particle> cursor_particles;
     std::vector<Particle> overlay_particles;
+    std::vector<Particle> overlay_cursor_particles;
 
     ULONG_PTR gdiplus_token = 0;
     HFONT hfont_title = nullptr;
@@ -138,18 +162,29 @@ struct AppState {
     HWND btn_grad_c3 = nullptr;
     HWND btn_tab_color = nullptr;
 
+    HWND cmb_widget_preset = nullptr;
+    HWND btn_widget_browse = nullptr;
+    HWND trk_widget_x = nullptr;
+    HWND trk_widget_y = nullptr;
+    HWND trk_widget_scale = nullptr;
+    HWND trk_widget_alpha = nullptr;
+
     HWND chk_temp = nullptr;
     HWND chk_dns = nullptr;
     HWND chk_particles = nullptr;
     HWND chk_cursor = nullptr;
+    HWND chk_widget = nullptr;
     HWND chk_overlay = nullptr;
-    HWND nav_btns[5]{};
-    const wchar_t* nav_labels[5] = {
+    HWND chk_cursor_overlay = nullptr;
+
+    HWND nav_btns[6]{};
+    const wchar_t* nav_labels[6] = {
         L"Очистка TEMP",
         L"Сброс DNS",
         L"Частицы (фон)",
         L"След курсора",
-        L"Цвет фона"
+        L"Цвет фона",
+        L"Виджет на ПК"
     };
 } g;
 
@@ -229,6 +264,79 @@ bool pick_color_dialog(HWND hwnd, COLORREF& target) {
         return true;
     }
     return false;
+}
+
+fs::path exe_dir() {
+    wchar_t buf[MAX_PATH]{};
+    if (GetModuleFileNameW(nullptr, buf, MAX_PATH) > 0) {
+        return fs::path(buf).parent_path();
+    }
+    return fs::current_path();
+}
+
+bool load_widget_image() {
+    fs::path target;
+    if (g.widget_preset == 0) {
+        if (g.widget_custom_path.empty()) return false;
+        target = g.widget_custom_path;
+    } else {
+        const wchar_t* names[] = { L"", L"anime.png", L"cat.png", L"dog.png", L"fox.png" };
+        fs::path base = exe_dir();
+        std::vector<fs::path> candidates = {
+            base / L"assets" / names[g.widget_preset],
+            base.parent_path() / L"assets" / names[g.widget_preset],
+            fs::current_path() / L"assets" / names[g.widget_preset]
+        };
+        std::error_code ec;
+        for (const auto& c : candidates) {
+            if (fs::exists(c, ec)) {
+                target = c;
+                break;
+            }
+        }
+        if (target.empty()) {
+            g.widget_image.reset();
+            g.status_text = L"Файл пресета не найден в assets/. Выбери свою картинку.";
+            return false;
+        }
+    }
+
+    auto img = std::make_unique<Image>(target.c_str(), FALSE);
+    if (!img || img->GetLastStatus() != Ok || img->GetWidth() == 0) {
+        g.widget_image.reset();
+        g.status_text = L"Не удалось загрузить картинку виджета.";
+        return false;
+    }
+    g.widget_image = std::move(img);
+    g.status_text = L"Загружен виджет: " + target.filename().wstring();
+    return true;
+}
+
+void browse_widget_image(HWND hwnd) {
+    wchar_t file_buf[MAX_PATH]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = L"Изображения (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0Все файлы (*.*)\0*.*\0";
+    ofn.lpstrFile = file_buf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (GetOpenFileNameW(&ofn)) {
+        g.widget_custom_path = file_buf;
+        g.widget_preset = 0;
+        SendMessageW(g.cmb_widget_preset, CB_SETCURSEL, 0, 0);
+        load_widget_image();
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
+void add_rounded_rect_path(GraphicsPath& path, float x, float y, float w, float h, float r) {
+    float d = r * 2.0f;
+    path.AddArc(x, y, d, d, 180.0f, 90.0f);
+    path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+    path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+    path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+    path.CloseFigure();
 }
 
 void draw_shape(Graphics& gr, const Particle& p, ParticleShape shape, BYTE alpha) {
@@ -346,17 +454,16 @@ void init_overlay_particles() {
     }
 }
 
-void spawn_cursor_particle(int x, int y) {
-    if (!g.en_cursor) return;
-    if (g.cursor_particles.size() > 260) return;
+void spawn_cursor_particle_to(std::vector<Particle>& list, float x, float y) {
+    if (list.size() > 320) return;
 
     float speed_factor = g.cur_speed / 45.0f;
     BYTE alpha = static_cast<BYTE>(std::clamp(static_cast<int>(g.cur_intensity * 2.4f), 30, 250));
 
     for (int i = 0; i < g.cur_count; ++i) {
         Particle p{};
-        p.x = static_cast<float>(x);
-        p.y = static_cast<float>(y);
+        p.x = x;
+        p.y = y;
         p.vx = (((rand() % 100) / 100.0f - 0.5f) * 2.6f) * speed_factor;
         p.vy = (((rand() % 100) / 100.0f - 0.5f) * 2.6f - 0.5f) * speed_factor;
         p.size = static_cast<float>((rand() % 4) + 2);
@@ -366,7 +473,22 @@ void spawn_cursor_particle(int x, int y) {
         p.life = p.max_life;
         p.alpha = alpha;
         p.color = g.cur_color;
-        g.cursor_particles.push_back(p);
+        list.push_back(p);
+    }
+}
+
+void step_fading_particles(std::vector<Particle>& list) {
+    for (size_t i = 0; i < list.size(); ) {
+        auto& p = list[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.angle += p.spin;
+        p.life -= 1.0f;
+        if (p.life <= 0.0f) {
+            list.erase(list.begin() + i);
+        } else {
+            ++i;
+        }
     }
 }
 
@@ -384,40 +506,49 @@ void update_particles(int width, int height) {
         }
     }
 
-    for (size_t i = 0; i < g.cursor_particles.size(); ) {
-        auto& p = g.cursor_particles[i];
-        p.x += p.vx;
-        p.y += p.vy;
-        p.angle += p.spin;
-        p.life -= 1.0f;
-        if (p.life <= 0.0f) {
-            g.cursor_particles.erase(g.cursor_particles.begin() + i);
-        } else {
-            ++i;
-        }
-    }
+    step_fading_particles(g.cursor_particles);
 
-    if (g.en_overlay && g.overlay_hwnd) {
+    if (g.en_overlay || g.en_cursor_overlay || g.en_widget) {
         int sw = (std::max)(800, static_cast<int>(GetSystemMetrics(SM_CXSCREEN)));
         int sh = (std::max)(600, static_cast<int>(GetSystemMetrics(SM_CYSCREEN)));
-        for (auto& p : g.overlay_particles) {
-            p.color = g.bg_part_color;
-            p.alpha = static_cast<BYTE>(std::clamp(g.bg_intensity * 2, 25, 220));
-            p.x += p.vx * bg_speed_factor;
-            p.y += p.vy * bg_speed_factor;
-            p.angle += p.spin * bg_speed_factor;
-            if (p.y > sh + 20) {
-                p.y = -15.0f;
-                p.x = static_cast<float>(rand() % sw);
+
+        if (g.en_overlay) {
+            for (auto& p : g.overlay_particles) {
+                p.color = g.bg_part_color;
+                p.alpha = static_cast<BYTE>(std::clamp(g.bg_intensity * 2, 25, 220));
+                p.x += p.vx * bg_speed_factor;
+                p.y += p.vy * bg_speed_factor;
+                p.angle += p.spin * bg_speed_factor;
+                if (p.y > sh + 20) {
+                    p.y = -15.0f;
+                    p.x = static_cast<float>(rand() % sw);
+                }
+                if (p.x < 0) p.x = static_cast<float>(sw);
+                if (p.x > sw) p.x = 0.0f;
             }
-            if (p.x < 0) p.x = static_cast<float>(sw);
-            if (p.x > sw) p.x = 0.0f;
         }
+
+        if (g.en_cursor_overlay && g.en_cursor) {
+            POINT pt{};
+            if (GetCursorPos(&pt)) {
+                int dx = pt.x - g.last_screen_cursor.x;
+                int dy = pt.y - g.last_screen_cursor.y;
+                if (dx * dx + dy * dy >= 36) {
+                    spawn_cursor_particle_to(g.overlay_cursor_particles,
+                                             static_cast<float>(pt.x),
+                                             static_cast<float>(pt.y));
+                    g.last_screen_cursor = pt;
+                }
+            }
+        }
+        step_fading_particles(g.overlay_cursor_particles);
     }
 }
 
 void render_overlay() {
-    if (!g.overlay_hwnd || !g.en_overlay) return;
+    bool any_active = g.en_overlay || g.en_cursor_overlay || (g.en_widget && g.widget_image);
+    if (!g.overlay_hwnd || !any_active) return;
+
     int sw = GetSystemMetrics(SM_CXSCREEN);
     int sh = GetSystemMetrics(SM_CYSCREEN);
 
@@ -438,10 +569,48 @@ void render_overlay() {
 
     Graphics gr(mem_dc);
     gr.SetSmoothingMode(SmoothingModeAntiAlias);
+    gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     gr.Clear(Color(0, 0, 0, 0));
 
-    for (const auto& p : g.overlay_particles) {
-        draw_shape(gr, p, g.shape, p.alpha);
+    if (g.en_widget && g.widget_image) {
+        float base_w = static_cast<float>(g.widget_image->GetWidth());
+        float base_h = static_cast<float>(g.widget_image->GetHeight());
+        float scale = (g.widget_scale / 100.0f) * (sw / 1920.0f * 0.45f + 0.55f);
+        float draw_w = (std::max)(32.0f, base_w * scale);
+        float draw_h = (std::max)(32.0f, base_h * scale);
+
+        float draw_x = (sw - draw_w) * (g.widget_x_pct / 100.0f);
+        float draw_y = (sh - draw_h) * (g.widget_y_pct / 100.0f);
+
+        float opacity = std::clamp(g.widget_alpha / 100.0f, 0.05f, 1.0f);
+        ColorMatrix cm{
+            1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+            0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+            0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+            0.0f, 0.0f, 0.0f, opacity, 0.0f,
+            0.0f, 0.0f, 0.0f, 0.0f, 1.0f
+        };
+        ImageAttributes attrs;
+        attrs.SetColorMatrix(&cm, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
+
+        RectF dst(draw_x, draw_y, draw_w, draw_h);
+        gr.DrawImage(g.widget_image.get(), dst, 0, 0, base_w, base_h, UnitPixel, &attrs);
+    }
+
+    if (g.en_overlay) {
+        for (const auto& p : g.overlay_particles) {
+            draw_shape(gr, p, g.shape, p.alpha);
+        }
+    }
+
+    if (g.en_cursor_overlay && g.en_cursor) {
+        for (const auto& p : g.overlay_cursor_particles) {
+            float t = p.life / p.max_life;
+            BYTE a = static_cast<BYTE>(p.alpha * t);
+            Particle scaled = p;
+            scaled.size = (std::max)(1.5f, p.size * (0.4f + 0.6f * t));
+            draw_shape(gr, scaled, g.shape, a);
+        }
     }
 
     POINT pt_src{0, 0};
@@ -460,13 +629,17 @@ void render_overlay() {
     ReleaseDC(nullptr, screen_dc);
 }
 
-void set_overlay_enabled(bool enabled) {
-    g.en_overlay = enabled;
-    if (enabled) {
-        init_overlay_particles();
+void sync_overlay_visibility() {
+    bool active = g.en_overlay || g.en_cursor_overlay || (g.en_widget && g.widget_image);
+    if (active) {
+        if (g.en_overlay && g.overlay_particles.empty()) {
+            init_overlay_particles();
+        }
+        GetCursorPos(&g.last_screen_cursor);
         ShowWindow(g.overlay_hwnd, SW_SHOWNOACTIVATE);
         render_overlay();
     } else if (g.overlay_hwnd) {
+        g.overlay_cursor_particles.clear();
         ShowWindow(g.overlay_hwnd, SW_HIDE);
     }
 }
@@ -494,6 +667,14 @@ void update_tab_visibility() {
     ShowWindow(g.btn_grad_c2, t_tab ? SW_SHOW : SW_HIDE);
     ShowWindow(g.btn_grad_c3, (t_tab && g.use_three_colors) ? SW_SHOW : SW_HIDE);
     ShowWindow(g.btn_tab_color, t_tab ? SW_SHOW : SW_HIDE);
+
+    bool w_tab = (g.current_tab == TAB_WIDGET);
+    ShowWindow(g.cmb_widget_preset, w_tab ? SW_SHOW : SW_HIDE);
+    ShowWindow(g.btn_widget_browse, w_tab ? SW_SHOW : SW_HIDE);
+    ShowWindow(g.trk_widget_x, w_tab ? SW_SHOW : SW_HIDE);
+    ShowWindow(g.trk_widget_y, w_tab ? SW_SHOW : SW_HIDE);
+    ShowWindow(g.trk_widget_scale, w_tab ? SW_SHOW : SW_HIDE);
+    ShowWindow(g.trk_widget_alpha, w_tab ? SW_SHOW : SW_HIDE);
 }
 
 void execute_optimization(HWND hwnd) {
@@ -519,7 +700,7 @@ void execute_optimization(HWND hwnd) {
         }
     }
     g.status_text = msg;
-    InvalidateRect(hwnd, nullptr, TRUE);
+    InvalidateRect(hwnd, nullptr, FALSE);
 }
 
 HWND make_trackbar(HWND parent, int id, int y, int min_v, int max_v, int val) {
@@ -529,6 +710,47 @@ HWND make_trackbar(HWND parent, int id, int y, int min_v, int max_v, int val) {
     SendMessageW(h, TBM_SETRANGE, TRUE, MAKELPARAM(min_v, max_v));
     SendMessageW(h, TBM_SETPOS, TRUE, val);
     return h;
+}
+
+void get_tab_details(TabId tab, std::wstring& title, std::wstring& short_desc, std::wstring& full_desc) {
+    switch (tab) {
+    case TAB_TEMP:
+        title = L"Очистка TEMP";
+        short_desc = L"Удаляет безопасные временные файлы текущего пользователя.";
+        full_desc = L"Описание: сканирует каталог %TEMP% и удаляет неиспользуемые файлы кэша и установщиков. "
+                    L"Открытые системой или программами файлы пропускаются без риска сбоя.";
+        break;
+    case TAB_DNS:
+        title = L"Сброс DNS-кэша";
+        short_desc = L"Выполняет ipconfig /flushdns для обновления сетевого кэша.";
+        full_desc = L"Описание: очищает локальный кэш доменных имён Windows. Полезно, если сайты "
+                    L"открываются со старым адресом или после смены DNS-сервера / VPN.";
+        break;
+    case TAB_PARTICLES:
+        title = L"Частицы (фон)";
+        short_desc = L"Форма, количество, интенсивность, скорость и цвет.";
+        full_desc = L"Описание: настраивает фоновую анимацию внутри окна и (при включённом оверлее) "
+                    L"поверх всего рабочего стола. Галочка слева включает или отключает эффект.";
+        break;
+    case TAB_CURSOR:
+        title = L"Частицы за курсором";
+        short_desc = L"След в окне и опция вывода поверх всего ПК.";
+        full_desc = L"Описание: создаёт мягкий след за указателем мыши в выбранной форме. "
+                    L"Оверлей курсора работает поверх других окон и не перехватывает клики.";
+        break;
+    case TAB_THEME:
+        title = L"Градиент и вкладки";
+        short_desc = L"Постоянный градиент из 2–3 цветов и цвет кнопок слева.";
+        full_desc = L"Описание: задаёт единый фон для окна и боковой панели без авто-переливания, "
+                    L"а также позволяет подобрать цвет для скруглённых кнопок навигации.";
+        break;
+    case TAB_WIDGET:
+        title = L"Виджет на ПК";
+        short_desc = L"Картинка персонажа или животного поверх рабочего стола.";
+        full_desc = L"Описание: выводит PNG/JPG-картинку поверх экрана с пропуском кликов. "
+                    L"Пресеты берутся из папки assets/ рядом с winclean.exe, либо выбери свой файл.";
+        break;
+    }
 }
 
 LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -552,10 +774,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                     CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
 
-        int nav_ids[5] = { ID_NAV_TEMP, ID_NAV_DNS, ID_NAV_PARTICLES, ID_NAV_CURSOR, ID_NAV_THEME };
+        int nav_ids[6] = {
+            ID_NAV_TEMP, ID_NAV_DNS, ID_NAV_PARTICLES, ID_NAV_CURSOR, ID_NAV_THEME, ID_NAV_WIDGET
+        };
 
-        for (int i = 0; i < 5; ++i) {
-            int y = 75 + i * 48;
+        for (int i = 0; i < 6; ++i) {
+            int y = 68 + i * 44;
             g.nav_btns[i] = CreateWindowW(
                 L"BUTTON", g.nav_labels[i],
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
@@ -563,22 +787,31 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         g.chk_temp = CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                   192, 83, 22, 22, hwnd, (HMENU)ID_CHK_TEMP, nullptr, nullptr);
+                                   192, 75, 22, 22, hwnd, (HMENU)ID_CHK_TEMP, nullptr, nullptr);
         g.chk_dns = CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                  192, 131, 22, 22, hwnd, (HMENU)ID_CHK_DNS, nullptr, nullptr);
+                                  192, 119, 22, 22, hwnd, (HMENU)ID_CHK_DNS, nullptr, nullptr);
         g.chk_particles = CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                        192, 179, 22, 22, hwnd, (HMENU)ID_CHK_PARTICLES, nullptr, nullptr);
+                                        192, 163, 22, 22, hwnd, (HMENU)ID_CHK_PARTICLES, nullptr, nullptr);
         g.chk_cursor = CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                     192, 227, 22, 22, hwnd, (HMENU)ID_CHK_CURSOR, nullptr, nullptr);
-        g.chk_overlay = CreateWindowW(L"BUTTON", L"Оверлей на ПК", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                      16, 365, 195, 26, hwnd, (HMENU)ID_CHK_OVERLAY, nullptr, nullptr);
+                                     192, 207, 22, 22, hwnd, (HMENU)ID_CHK_CURSOR, nullptr, nullptr);
+        g.chk_widget = CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                     192, 295, 22, 22, hwnd, (HMENU)ID_CHK_WIDGET, nullptr, nullptr);
+
+        g.chk_overlay = CreateWindowW(L"BUTTON", L"Оверлей частиц на ПК", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                      16, 354, 212, 24, hwnd, (HMENU)ID_CHK_OVERLAY, nullptr, nullptr);
+        g.chk_cursor_overlay = CreateWindowW(L"BUTTON", L"След курсора на ПК", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                             16, 384, 212, 24, hwnd, (HMENU)ID_CHK_CURSOR_OVERLAY, nullptr, nullptr);
 
         SendMessageW(g.chk_temp, BM_SETCHECK, BST_CHECKED, 0);
         SendMessageW(g.chk_dns, BM_SETCHECK, BST_CHECKED, 0);
         SendMessageW(g.chk_particles, BM_SETCHECK, BST_CHECKED, 0);
         SendMessageW(g.chk_cursor, BM_SETCHECK, BST_CHECKED, 0);
+        SendMessageW(g.chk_widget, BM_SETCHECK, BST_UNCHECKED, 0);
         SendMessageW(g.chk_overlay, BM_SETCHECK, BST_UNCHECKED, 0);
+        SendMessageW(g.chk_cursor_overlay, BM_SETCHECK, BST_UNCHECKED, 0);
+
         SendMessageW(g.chk_overlay, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
+        SendMessageW(g.chk_cursor_overlay, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
 
         g.btn_run_clean = CreateWindowW(
             L"BUTTON", L"Запустить",
@@ -602,7 +835,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         g.btn_bg_part_color = CreateWindowW(
             L"BUTTON", L"Цвет частиц...", WS_CHILD | BS_PUSHBUTTON,
-            270, 345, 180, 36, hwnd, (HMENU)ID_BTN_BG_PART_COLOR, nullptr, nullptr);
+            270, 336, 180, 34, hwnd, (HMENU)ID_BTN_BG_PART_COLOR, nullptr, nullptr);
         SendMessageW(g.btn_bg_part_color, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
 
         g.trk_cur_count = make_trackbar(hwnd, ID_TRK_CUR_COUNT, 165, 1, 12, g.cur_count);
@@ -611,7 +844,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         g.btn_cur_color = CreateWindowW(
             L"BUTTON", L"Цвет следа...", WS_CHILD | BS_PUSHBUTTON,
-            270, 325, 180, 36, hwnd, (HMENU)ID_BTN_CUR_COLOR, nullptr, nullptr);
+            270, 325, 180, 34, hwnd, (HMENU)ID_BTN_CUR_COLOR, nullptr, nullptr);
         SendMessageW(g.btn_cur_color, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
 
         g.chk_gradient = CreateWindowW(
@@ -640,6 +873,28 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SendMessageW(g.btn_grad_c3, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
         SendMessageW(g.btn_tab_color, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
 
+        // Вкладка виджета на ПК
+        g.cmb_widget_preset = CreateWindowW(
+            L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL,
+            270, 138, 220, 160, hwnd, (HMENU)ID_CMB_WIDGET_PRESET, nullptr, nullptr);
+        SendMessageW(g.cmb_widget_preset, CB_ADDSTRING, 0, (LPARAM)L"Своя картинка");
+        SendMessageW(g.cmb_widget_preset, CB_ADDSTRING, 0, (LPARAM)L"Аниме-девочка (assets)");
+        SendMessageW(g.cmb_widget_preset, CB_ADDSTRING, 0, (LPARAM)L"Кот (assets)");
+        SendMessageW(g.cmb_widget_preset, CB_ADDSTRING, 0, (LPARAM)L"Пёс (assets)");
+        SendMessageW(g.cmb_widget_preset, CB_ADDSTRING, 0, (LPARAM)L"Лиса (assets)");
+        SendMessageW(g.cmb_widget_preset, CB_SETCURSEL, g.widget_preset, 0);
+        SendMessageW(g.cmb_widget_preset, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
+
+        g.btn_widget_browse = CreateWindowW(
+            L"BUTTON", L"Выбрать картинку...", WS_CHILD | BS_PUSHBUTTON,
+            502, 137, 175, 30, hwnd, (HMENU)ID_BTN_WIDGET_BROWSE, nullptr, nullptr);
+        SendMessageW(g.btn_widget_browse, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
+
+        g.trk_widget_x = make_trackbar(hwnd, ID_TRK_WIDGET_X, 185, 0, 100, g.widget_x_pct);
+        g.trk_widget_y = make_trackbar(hwnd, ID_TRK_WIDGET_Y, 230, 0, 100, g.widget_y_pct);
+        g.trk_widget_scale = make_trackbar(hwnd, ID_TRK_WIDGET_SCALE, 275, 20, 200, g.widget_scale);
+        g.trk_widget_alpha = make_trackbar(hwnd, ID_TRK_WIDGET_ALPHA, 320, 10, 100, g.widget_alpha);
+
         WNDCLASSW owc{};
         owc.lpfnWndProc = OverlayProc;
         owc.hInstance = GetModuleHandleW(nullptr);
@@ -661,35 +916,64 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
+    case WM_ERASEBKGND:
+        return 1;
+
     case WM_DRAWITEM: {
         auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
-        if (dis->CtlID >= ID_NAV_TEMP && dis->CtlID <= ID_NAV_THEME) {
+        if (dis->CtlID >= ID_NAV_TEMP && dis->CtlID <= ID_NAV_WIDGET) {
             int idx = static_cast<int>(dis->CtlID - ID_NAV_TEMP);
             bool active = (static_cast<int>(g.current_tab) == idx);
 
-            COLORREF fill = active ? shift_color(g.tab_color, 34) : g.tab_color;
+            RECT parent_rc{};
+            GetClientRect(hwnd, &parent_rc);
+            int pw = static_cast<int>(parent_rc.right);
+            int ph = static_cast<int>(parent_rc.bottom);
+
+            HDC mem_dc = CreateCompatibleDC(dis->hDC);
+            int bw = dis->rcItem.right - dis->rcItem.left;
+            int bh = dis->rcItem.bottom - dis->rcItem.top;
+            HBITMAP bmp = CreateCompatibleBitmap(dis->hDC, bw, bh);
+            HGDIOBJ old_bmp = SelectObject(mem_dc, bmp);
+
+            Graphics gr(mem_dc);
+            gr.SetSmoothingMode(SmoothingModeAntiAlias);
+
+            GraphicsState st = gr.Save();
+            gr.TranslateTransform(-static_cast<float>(dis->rcItem.left),
+                                  -static_cast<float>(dis->rcItem.top));
+            draw_window_background(gr, pw, ph);
+            gr.Restore(st);
+
+            COLORREF base = active ? shift_color(g.tab_color, 42) : g.tab_color;
             if (dis->itemState & ODS_SELECTED) {
-                fill = shift_color(g.tab_color, -18);
+                base = shift_color(g.tab_color, -14);
             }
 
-            HBRUSH br = CreateSolidBrush(fill);
-            FillRect(dis->hDC, &dis->rcItem, br);
-            DeleteObject(br);
+            GraphicsPath pill;
+            add_rounded_rect_path(pill, 1.0f, 1.0f,
+                                  static_cast<float>(bw - 2), static_cast<float>(bh - 2), 10.0f);
 
-            HPEN border_pen = CreatePen(PS_SOLID, active ? 2 : 1,
-                                        active ? RGB(196, 181, 253) : shift_color(g.tab_color, 55));
-            HGDIOBJ old_pen = SelectObject(dis->hDC, border_pen);
-            HGDIOBJ old_br = SelectObject(dis->hDC, GetStockObject(NULL_BRUSH));
-            Rectangle(dis->hDC, dis->rcItem.left, dis->rcItem.top, dis->rcItem.right, dis->rcItem.bottom);
-            SelectObject(dis->hDC, old_br);
-            SelectObject(dis->hDC, old_pen);
-            DeleteObject(border_pen);
+            SolidBrush pill_brush(to_gp(base, active ? 235 : 175));
+            gr.FillPath(&pill_brush, &pill);
+
+            if (active) {
+                SolidBrush bar_brush(Color(255, 196, 181, 253));
+                gr.FillRectangle(&bar_brush, 4.0f, 8.0f, 4.0f, static_cast<float>(bh - 16));
+                Pen ring(Color(190, 221, 214, 254), 1.2f);
+                gr.DrawPath(&ring, &pill);
+            }
+
+            BitBlt(dis->hDC, dis->rcItem.left, dis->rcItem.top, bw, bh, mem_dc, 0, 0, SRCCOPY);
+            SelectObject(mem_dc, old_bmp);
+            DeleteObject(bmp);
+            DeleteDC(mem_dc);
 
             SetBkMode(dis->hDC, TRANSPARENT);
-            SetTextColor(dis->hDC, RGB(248, 250, 252));
+            SetTextColor(dis->hDC, active ? RGB(255, 255, 255) : RGB(226, 232, 240));
             SelectObject(dis->hDC, g.hfont_small);
             RECT txt_rc = dis->rcItem;
-            txt_rc.left += 12;
+            txt_rc.left += active ? 18 : 14;
             DrawTextW(dis->hDC, g.nav_labels[idx], -1, &txt_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             return TRUE;
         }
@@ -718,6 +1002,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g.cur_intensity = static_cast<int>(SendMessageW(g.trk_cur_intensity, TBM_GETPOS, 0, 0));
         } else if (src == g.trk_cur_speed) {
             g.cur_speed = static_cast<int>(SendMessageW(g.trk_cur_speed, TBM_GETPOS, 0, 0));
+        } else if (src == g.trk_widget_x) {
+            g.widget_x_pct = static_cast<int>(SendMessageW(g.trk_widget_x, TBM_GETPOS, 0, 0));
+            if (g.en_widget) render_overlay();
+        } else if (src == g.trk_widget_y) {
+            g.widget_y_pct = static_cast<int>(SendMessageW(g.trk_widget_y, TBM_GETPOS, 0, 0));
+            if (g.en_widget) render_overlay();
+        } else if (src == g.trk_widget_scale) {
+            g.widget_scale = static_cast<int>(SendMessageW(g.trk_widget_scale, TBM_GETPOS, 0, 0));
+            if (g.en_widget) render_overlay();
+        } else if (src == g.trk_widget_alpha) {
+            g.widget_alpha = static_cast<int>(SendMessageW(g.trk_widget_alpha, TBM_GETPOS, 0, 0));
+            if (g.en_widget) render_overlay();
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -731,10 +1027,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int w = static_cast<int>(rc.right);
         int h = static_cast<int>(rc.bottom);
 
-        if (id >= ID_NAV_TEMP && id <= ID_NAV_THEME) {
+        if (id >= ID_NAV_TEMP && id <= ID_NAV_WIDGET) {
             g.current_tab = static_cast<TabId>(id - ID_NAV_TEMP);
             update_tab_visibility();
-            InvalidateRect(hwnd, nullptr, TRUE);
+            for (int i = 0; i < 6; ++i) {
+                InvalidateRect(g.nav_btns[i], nullptr, FALSE);
+            }
+            RECT right_rc = { 240, 0, w, h };
+            InvalidateRect(hwnd, &right_rc, FALSE);
         } else if (id == ID_CHK_TEMP) {
             g.en_temp = (SendMessageW(g.chk_temp, BM_GETCHECK, 0, 0) == BST_CHECKED);
         } else if (id == ID_CHK_DNS) {
@@ -743,11 +1043,34 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g.en_particles = (SendMessageW(g.chk_particles, BM_GETCHECK, 0, 0) == BST_CHECKED);
         } else if (id == ID_CHK_CURSOR) {
             g.en_cursor = (SendMessageW(g.chk_cursor, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            sync_overlay_visibility();
+        } else if (id == ID_CHK_WIDGET) {
+            g.en_widget = (SendMessageW(g.chk_widget, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            if (g.en_widget && !g.widget_image) {
+                load_widget_image();
+            }
+            sync_overlay_visibility();
+            InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == ID_CHK_OVERLAY) {
-            set_overlay_enabled(SendMessageW(g.chk_overlay, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            g.en_overlay = (SendMessageW(g.chk_overlay, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            sync_overlay_visibility();
+        } else if (id == ID_CHK_CURSOR_OVERLAY) {
+            g.en_cursor_overlay = (SendMessageW(g.chk_cursor_overlay, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            sync_overlay_visibility();
         } else if (id == ID_CMB_SHAPE && code == CBN_SELCHANGE) {
             int sel = static_cast<int>(SendMessageW(g.cmb_shape, CB_GETCURSEL, 0, 0));
             if (sel >= 0 && sel <= 3) g.shape = static_cast<ParticleShape>(sel);
+        } else if (id == ID_CMB_WIDGET_PRESET && code == CBN_SELCHANGE) {
+            int sel = static_cast<int>(SendMessageW(g.cmb_widget_preset, CB_GETCURSEL, 0, 0));
+            if (sel >= 0 && sel <= 4) {
+                g.widget_preset = sel;
+                load_widget_image();
+                sync_overlay_visibility();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        } else if (id == ID_BTN_WIDGET_BROWSE) {
+            browse_widget_image(hwnd);
+            sync_overlay_visibility();
         } else if (id == ID_BTN_BG_PART_COLOR) {
             if (pick_color_dialog(hwnd, g.bg_part_color)) {
                 sync_bg_particles(w, h);
@@ -757,19 +1080,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             pick_color_dialog(hwnd, g.cur_color);
         } else if (id == ID_CHK_GRADIENT) {
             g.en_gradient = (SendMessageW(g.chk_gradient, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            InvalidateRect(hwnd, nullptr, TRUE);
+            InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == ID_CHK_THREE_COLORS) {
             g.use_three_colors = (SendMessageW(g.chk_three_colors, BM_GETCHECK, 0, 0) == BST_CHECKED);
             update_tab_visibility();
-            InvalidateRect(hwnd, nullptr, TRUE);
+            InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == ID_BTN_GRAD_C1) {
-            if (pick_color_dialog(hwnd, g.grad_c1)) InvalidateRect(hwnd, nullptr, TRUE);
+            if (pick_color_dialog(hwnd, g.grad_c1)) InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == ID_BTN_GRAD_C2) {
-            if (pick_color_dialog(hwnd, g.grad_c2)) InvalidateRect(hwnd, nullptr, TRUE);
+            if (pick_color_dialog(hwnd, g.grad_c2)) InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == ID_BTN_GRAD_C3) {
-            if (pick_color_dialog(hwnd, g.grad_c3)) InvalidateRect(hwnd, nullptr, TRUE);
+            if (pick_color_dialog(hwnd, g.grad_c3)) InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == ID_BTN_TAB_COLOR) {
-            if (pick_color_dialog(hwnd, g.tab_color)) InvalidateRect(hwnd, nullptr, TRUE);
+            if (pick_color_dialog(hwnd, g.tab_color)) InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == ID_BTN_RUN_CLEAN) {
             execute_optimization(hwnd);
         }
@@ -777,7 +1100,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_MOUSEMOVE: {
-        spawn_cursor_particle(LOWORD(lp), HIWORD(lp));
+        spawn_cursor_particle_to(g.cursor_particles,
+                                 static_cast<float>(LOWORD(lp)),
+                                 static_cast<float>(HIWORD(lp)));
         return 0;
     }
 
@@ -786,9 +1111,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         GetClientRect(hwnd, &rc);
         update_particles(static_cast<int>(rc.right), static_cast<int>(rc.bottom));
 
-        InvalidateRect(hwnd, nullptr, FALSE);
+        RECT right_area = { 240, 0, rc.right, rc.bottom };
+        InvalidateRect(hwnd, &right_area, FALSE);
 
-        if (g.en_overlay) {
+        if (g.en_overlay || g.en_cursor_overlay || (g.en_widget && g.widget_image)) {
             render_overlay();
         }
         return 0;
@@ -809,11 +1135,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         Graphics gr(mem_dc);
         gr.SetSmoothingMode(SmoothingModeAntiAlias);
 
-        // Единый фон для всего окна (включая левый столбец)
         draw_window_background(gr, w, h);
 
-        // Тонкий разделитель между сайдбаром и рабочей зоной
-        Pen div_pen(Color(110, 226, 232, 240), 1.0f);
+        Pen div_pen(Color(95, 226, 232, 240), 1.0f);
         gr.DrawLine(&div_pen, 240.0f, 0.0f, 240.0f, static_cast<float>(h));
 
         if (g.en_particles) {
@@ -835,37 +1159,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SelectObject(mem_dc, g.hfont_title);
         TextOutW(mem_dc, 22, 24, L"WinClean", 8);
 
-        std::wstring title, desc;
-        switch (g.current_tab) {
-        case TAB_TEMP:
-            title = L"Очистка TEMP";
-            desc = L"Удаляет безопасные временные файлы текущего пользователя.";
-            break;
-        case TAB_DNS:
-            title = L"Сброс DNS-кэша";
-            desc = L"Выполняет ipconfig /flushdns для обновления сетевого кэша.";
-            break;
-        case TAB_PARTICLES:
-            title = L"Частицы (фон)";
-            desc = L"Форма, количество, интенсивность, скорость и цвет.";
-            break;
-        case TAB_CURSOR:
-            title = L"Частицы за курсором";
-            desc = L"Настройка плотности, яркости, скорости и цвета следа.";
-            break;
-        case TAB_THEME:
-            title = L"Градиент и вкладки";
-            desc = L"Постоянный градиент из 2–3 цветов и цвет кнопок слева.";
-            break;
-        }
+        std::wstring title, short_desc, full_desc;
+        get_tab_details(g.current_tab, title, short_desc, full_desc);
 
         SetTextColor(mem_dc, RGB(255, 255, 255));
         SelectObject(mem_dc, g.hfont_title);
-        TextOutW(mem_dc, 270, 44, title.c_str(), static_cast<int>(title.size()));
+        TextOutW(mem_dc, 270, 38, title.c_str(), static_cast<int>(title.size()));
 
         SetTextColor(mem_dc, RGB(226, 232, 240));
         SelectObject(mem_dc, g.hfont_normal);
-        TextOutW(mem_dc, 270, 88, desc.c_str(), static_cast<int>(desc.size()));
+        TextOutW(mem_dc, 270, 82, short_desc.c_str(), static_cast<int>(short_desc.size()));
 
         SelectObject(mem_dc, g.hfont_small);
         if (g.current_tab == TAB_PARTICLES) {
@@ -882,10 +1185,23 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             TextOutW(mem_dc, 535, 170, s1.c_str(), static_cast<int>(s1.size()));
             TextOutW(mem_dc, 535, 223, s2.c_str(), static_cast<int>(s2.size()));
             TextOutW(mem_dc, 535, 276, s3.c_str(), static_cast<int>(s3.size()));
+        } else if (g.current_tab == TAB_WIDGET) {
+            std::wstring s1 = L"Позиция X (лево/право): " + std::to_wstring(g.widget_x_pct) + L"%";
+            std::wstring s2 = L"Позиция Y (верх/низ): " + std::to_wstring(g.widget_y_pct) + L"%";
+            std::wstring s3 = L"Размер: " + std::to_wstring(g.widget_scale) + L"%";
+            std::wstring s4 = L"Прозрачность: " + std::to_wstring(g.widget_alpha) + L"%";
+            TextOutW(mem_dc, 535, 190, s1.c_str(), static_cast<int>(s1.size()));
+            TextOutW(mem_dc, 535, 235, s2.c_str(), static_cast<int>(s2.size()));
+            TextOutW(mem_dc, 535, 280, s3.c_str(), static_cast<int>(s3.size()));
+            TextOutW(mem_dc, 535, 325, s4.c_str(), static_cast<int>(s4.size()));
         }
 
+        RECT desc_rc = { 270, h - 98, w - 28, h - 46 };
+        SetTextColor(mem_dc, RGB(203, 213, 225));
+        DrawTextW(mem_dc, full_desc.c_str(), -1, &desc_rc, DT_LEFT | DT_TOP | DT_WORDBREAK);
+
         SetTextColor(mem_dc, RGB(134, 239, 172));
-        TextOutW(mem_dc, 270, h - 44, g.status_text.c_str(),
+        TextOutW(mem_dc, 270, h - 32, g.status_text.c_str(),
                  static_cast<int>(g.status_text.size()));
 
         BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
@@ -898,6 +1214,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_DESTROY:
         KillTimer(hwnd, 1);
+        g.widget_image.reset();
         if (g.overlay_hwnd) DestroyWindow(g.overlay_hwnd);
         if (g.hfont_title) DeleteObject(g.hfont_title);
         if (g.hfont_normal) DeleteObject(g.hfont_normal);
@@ -929,8 +1246,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
 
     HWND hwnd = CreateWindowExW(
         0, CLASS_NAME, L"WinClean — Safe PC Optimizer",
-        WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 840, 490,
+        (WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX) | WS_CLIPCHILDREN,
+        CW_USEDEFAULT, CW_USEDEFAULT, 880, 530,
         nullptr, nullptr, hInst, nullptr);
 
     if (!hwnd) {
