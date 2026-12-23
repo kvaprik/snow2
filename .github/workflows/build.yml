@@ -1,10 +1,9 @@
 name: Build Release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
+  push:
+    branches: [ "main" ]
 
 jobs:
   build-windows:
@@ -19,8 +18,18 @@ jobs:
       - name: Build Release
         run: cmake --build build --config Release
 
+      - name: Prepare artifact folder
+        shell: pwsh
+        run: |
+          $outDir = "artifact-out"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          Copy-Item -Path "build\Release\winclean.exe" -Destination $outDir -Force
+          if (Test-Path "assets") {
+            Copy-Item -Path "assets" -Destination (Join-Path $outDir "assets") -Recurse -Force
+          }
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: winclean-windows-x64
-          path: build/Release/winclean.exe
+          path: artifact-out
