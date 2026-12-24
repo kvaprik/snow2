@@ -1061,4 +1061,491 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         g.trk_widget_x = make_trackbar(hwnd, ID_TRK_WIDGET_X, 185, 0, 100, g.widget_x_pct);
         g.trk_widget_y = make_trackbar(hwnd, ID_TRK_WIDGET_Y, 230, 0, 100, g.widget_y_pct);
-        g.trk_widget_scale = make_trackbar(hwnd, ID_TRK_WIDGET_SCALE, 275, 20, 200, g.widget
+        g.trk_widget_scale = make_trackbar(hwnd, ID_TRK_WIDGET_SCALE, 275, 20, 200, g.widget_scale);
+        g.trk_widget_alpha = make_trackbar(hwnd, ID_TRK_WIDGET_ALPHA, 320, 10, 100, g.widget_alpha);
+
+        WNDCLASSW owc{};
+        owc.lpfnWndProc = OverlayProc;
+        owc.hInstance = GetModuleHandleW(nullptr);
+        owc.lpszClassName = L"WinCleanScreenOverlay";
+        RegisterClassW(&owc);
+
+        g.overlay_hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            L"WinCleanScreenOverlay", L"", WS_POPUP,
+            0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
+            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        sync_bg_particles(static_cast<int>(rc.right), static_cast<int>(rc.bottom));
+        update_tab_visibility();
+
+        SetTimer(hwnd, 1, 16, nullptr);
+        return 0;
+    }
+
+    case WM_HOTKEY:
+        if (wp == ID_HOTKEY_TOGGLE_OVERLAY && !g.game_mode) {
+            bool next = !(g.en_overlay || g.en_cursor_overlay || g.en_widget);
+            g.en_overlay = next;
+            g.en_widget = next ? (g.saved_widget || true) : false;
+            refresh_all_controls();
+            sync_overlay_visibility();
+        }
+        return 0;
+
+    case WM_APP + 1:
+        if (lp == WM_LBUTTONDBLCLK) {
+            set_game_mode(hwnd, false);
+        } else if (lp == WM_RBUTTONUP) {
+            HMENU menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, ID_TRAY_RESTORE, L"Выйти из игрового режима");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, L"Закрыть WinClean");
+            POINT pt{};
+            GetCursorPos(&pt);
+            SetForegroundWindow(hwnd);
+            TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+            DestroyMenu(menu);
+        }
+        return 0;
+
+    case WM_CLOSE:
+        if (!g.allow_close && g.game_mode) {
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
+        }
+        break;
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_DRAWITEM: {
+        auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+        int id = static_cast<int>(dis->CtlID);
+
+        bool is_nav = (id >= ID_NAV_TEMP && id <= ID_NAV_WIDGET);
+        bool is_btn = (id == ID_BTN_RUN_CLEAN ||
+                       id == ID_BTN_BG_PART_COLOR ||
+                       id == ID_BTN_CUR_COLOR ||
+                       (id >= ID_BTN_GRAD_C1 && id <= ID_BTN_TAB_COLOR) ||
+                       id == ID_BTN_WIDGET_BROWSE);
+        bool is_chk = ((id >= ID_CHK_TEMP && id <= ID_CHK_WIDGET_MOTION) ||
+                       id == ID_CHK_GRADIENT || id == ID_CHK_THREE_COLORS);
+
+        if (!is_nav && !is_btn && !is_chk) break;
+
+        RECT parent_rc{};
+        GetClientRect(hwnd, &parent_rc);
+        int pw = static_cast<int>(parent_rc.right);
+        int ph = static_cast<int>(parent_rc.bottom);
+
+        POINT top_left{ dis->rcItem.left, dis->rcItem.top };
+        MapWindowPoints(dis->hwndItem, hwnd, &top_left, 1);
+
+        int bw = dis->rcItem.right - dis->rcItem.left;
+        int bh = dis->rcItem.bottom - dis->rcItem.top;
+
+        HDC mem_dc = CreateCompatibleDC(dis->hDC);
+        HBITMAP bmp = CreateCompatibleBitmap(dis->hDC, bw, bh);
+        HGDIOBJ old_bmp = SelectObject(mem_dc, bmp);
+
+        Graphics gr(mem_dc);
+        gr.SetSmoothingMode(SmoothingModeAntiAlias);
+
+        GraphicsState st = gr.Save();
+        gr.TranslateTransform(-static_cast<float>(top_left.x), -static_cast<float>(top_left.y));
+        draw_window_background(gr, pw, ph);
+        gr.Restore(st);
+
+        if (is_chk) {
+            std::wstring label;
+            bool checked = get_checkbox_state(id, label);
+            float box_sz = 20.0f;
+            float box_y = (bh - box_sz) * 0.5f;
+
+            GraphicsPath box;
+            add_rounded_rect_path(box, 1.0f, box_y, box_sz, box_sz, 6.0f);
+
+            SolidBrush box_bg(checked ? Color(235, 139, 92, 246) : Color(140, 30, 36, 66));
+            Pen box_pen(checked ? Color(255, 221, 214, 254) : Color(160, 148, 163, 184), 1.4f);
+            gr.FillPath(&box_bg, &box);
+            gr.DrawPath(&box_pen, &box);
+
+            if (checked) {
+                Pen check_pen(Color(255, 255, 255, 255), 2.4f);
+                check_pen.SetStartCap(LineCapRound);
+                check_pen.SetEndCap(LineCapRound);
+                gr.DrawLine(&check_pen, 5.5f, box_y + 10.5f, 9.5f, box_y + 14.5f);
+                gr.DrawLine(&check_pen, 9.5f, box_y + 14.5f, 16.5f, box_y + 6.5f);
+            }
+
+            BitBlt(dis->hDC, 0, 0, bw, bh, mem_dc, 0, 0, SRCCOPY);
+            SelectObject(mem_dc, old_bmp);
+            DeleteObject(bmp);
+            DeleteDC(mem_dc);
+
+            if (!label.empty()) {
+                SetBkMode(dis->hDC, TRANSPARENT);
+                SetTextColor(dis->hDC, (id == ID_CHK_GAME_MODE && checked) ? RGB(253, 224, 71) : RGB(241, 245, 249));
+                SelectObject(dis->hDC, (id == ID_CHK_GRADIENT) ? g.hfont_normal : g.hfont_small);
+                RECT txt_rc{ 28, 0, bw, bh };
+                DrawTextW(dis->hDC, label.c_str(), -1, &txt_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            }
+            return TRUE;
+        }
+
+        int idx = is_nav ? (id - ID_NAV_TEMP) : -1;
+        bool active = is_nav && (static_cast<int>(g.current_tab) == idx);
+
+        COLORREF base = active ? shift_color(g.tab_color, 44) : g.tab_color;
+        if (dis->itemState & ODS_SELECTED) base = shift_color(g.tab_color, -14);
+
+        GraphicsPath pill;
+        add_rounded_rect_path(pill, 1.0f, 1.0f,
+                              static_cast<float>(bw - 2), static_cast<float>(bh - 2), 10.0f);
+
+        SolidBrush pill_brush(to_gp(base, active ? 238 : 190));
+        gr.FillPath(&pill_brush, &pill);
+
+        if (active) {
+            SolidBrush bar_brush(Color(255, 196, 181, 253));
+            gr.FillRectangle(&bar_brush, 4.0f, 8.0f, 4.0f, static_cast<float>(bh - 16));
+            Pen ring(Color(200, 221, 214, 254), 1.2f);
+            gr.DrawPath(&ring, &pill);
+        } else {
+            Pen ring(Color(110, 226, 232, 240), 1.0f);
+            gr.DrawPath(&ring, &pill);
+        }
+
+        BitBlt(dis->hDC, 0, 0, bw, bh, mem_dc, 0, 0, SRCCOPY);
+        SelectObject(mem_dc, old_bmp);
+        DeleteObject(bmp);
+        DeleteDC(mem_dc);
+
+        std::wstring text = is_nav ? g.nav_labels[idx] : get_button_text(id);
+        SetBkMode(dis->hDC, TRANSPARENT);
+        SetTextColor(dis->hDC, active ? RGB(255, 255, 255) : RGB(241, 245, 249));
+        SelectObject(dis->hDC, is_nav ? g.hfont_small : g.hfont_normal);
+
+        RECT txt_rc{ 0, 0, bw, bh };
+        if (is_nav) {
+            txt_rc.left += active ? 18 : 14;
+            DrawTextW(dis->hDC, text.c_str(), -1, &txt_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        } else {
+            DrawTextW(dis->hDC, text.c_str(), -1, &txt_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        return TRUE;
+    }
+
+    case WM_HSCROLL: {
+        HWND src = (HWND)lp;
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        int w = static_cast<int>(rc.right);
+        int h = static_cast<int>(rc.bottom);
+
+        if (src == g.trk_bg_count) {
+            g.bg_count = static_cast<int>(SendMessageW(g.trk_bg_count, TBM_GETPOS, 0, 0));
+            if (!g.game_mode) {
+                sync_bg_particles(w, h);
+                if (g.en_overlay) init_overlay_particles();
+            }
+        } else if (src == g.trk_bg_intensity) {
+            g.bg_intensity = static_cast<int>(SendMessageW(g.trk_bg_intensity, TBM_GETPOS, 0, 0));
+            if (!g.game_mode) sync_bg_particles(w, h);
+        } else if (src == g.trk_bg_speed) {
+            g.bg_speed = static_cast<int>(SendMessageW(g.trk_bg_speed, TBM_GETPOS, 0, 0));
+        } else if (src == g.trk_bg_wind) {
+            g.bg_wind = static_cast<int>(SendMessageW(g.trk_bg_wind, TBM_GETPOS, 0, 0));
+        } else if (src == g.trk_cur_count) {
+            g.cur_count = static_cast<int>(SendMessageW(g.trk_cur_count, TBM_GETPOS, 0, 0));
+        } else if (src == g.trk_cur_intensity) {
+            g.cur_intensity = static_cast<int>(SendMessageW(g.trk_cur_intensity, TBM_GETPOS, 0, 0));
+        } else if (src == g.trk_cur_speed) {
+            g.cur_speed = static_cast<int>(SendMessageW(g.trk_cur_speed, TBM_GETPOS, 0, 0));
+        } else if (src == g.trk_widget_x) {
+            g.widget_x_pct = static_cast<int>(SendMessageW(g.trk_widget_x, TBM_GETPOS, 0, 0));
+            if (g.en_widget) render_overlay();
+        } else if (src == g.trk_widget_y) {
+            g.widget_y_pct = static_cast<int>(SendMessageW(g.trk_widget_y, TBM_GETPOS, 0, 0));
+            if (g.en_widget) render_overlay();
+        } else if (src == g.trk_widget_scale) {
+            g.widget_scale = static_cast<int>(SendMessageW(g.trk_widget_scale, TBM_GETPOS, 0, 0));
+            if (g.en_widget) render_overlay();
+        } else if (src == g.trk_widget_alpha) {
+            g.widget_alpha = static_cast<int>(SendMessageW(g.trk_widget_alpha, TBM_GETPOS, 0, 0));
+            if (g.en_widget) render_overlay();
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_COMMAND: {
+        int id = LOWORD(wp);
+        int code = HIWORD(wp);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        int w = static_cast<int>(rc.right);
+        int h = static_cast<int>(rc.bottom);
+
+        if (id == ID_TRAY_RESTORE) {
+            set_game_mode(hwnd, false);
+        } else if (id == ID_TRAY_EXIT) {
+            g.allow_close = true;
+            DestroyWindow(hwnd);
+        } else if (id >= ID_NAV_TEMP && id <= ID_NAV_WIDGET) {
+            g.current_tab = static_cast<TabId>(id - ID_NAV_TEMP);
+            update_tab_visibility();
+            for (int i = 0; i < 6; ++i) InvalidateRect(g.nav_btns[i], nullptr, FALSE);
+            RECT right_rc = { 240, 0, w, h };
+            InvalidateRect(hwnd, &right_rc, FALSE);
+        } else if (id == ID_CHK_GAME_MODE) {
+            set_game_mode(hwnd, !g.game_mode);
+        } else if (id == ID_CHK_TEMP) {
+            g.en_temp = !g.en_temp;
+            InvalidateRect(g.chk_temp, nullptr, FALSE);
+        } else if (id == ID_CHK_DNS) {
+            g.en_dns = !g.en_dns;
+            InvalidateRect(g.chk_dns, nullptr, FALSE);
+        } else if (id == ID_CHK_PARTICLES) {
+            g.en_particles = !g.en_particles;
+            if (!g.en_particles) g.bg_particles.clear();
+            else if (!g.game_mode) sync_bg_particles(w, h);
+            InvalidateRect(g.chk_particles, nullptr, FALSE);
+        } else if (id == ID_CHK_CURSOR) {
+            g.en_cursor = !g.en_cursor;
+            sync_overlay_visibility();
+            InvalidateRect(g.chk_cursor, nullptr, FALSE);
+        } else if (id == ID_CHK_WIDGET) {
+            g.en_widget = !g.en_widget;
+            if (g.en_widget && !g.widget_image) load_widget_image();
+            sync_overlay_visibility();
+            InvalidateRect(g.chk_widget, nullptr, FALSE);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (id == ID_CHK_WIDGET_MOTION) {
+            g.en_widget_motion = !g.en_widget_motion;
+            InvalidateRect(g.chk_widget_motion, nullptr, FALSE);
+        } else if (id == ID_CHK_OVERLAY) {
+            g.en_overlay = !g.en_overlay;
+            sync_overlay_visibility();
+            InvalidateRect(g.chk_overlay, nullptr, FALSE);
+        } else if (id == ID_CHK_CURSOR_OVERLAY) {
+            g.en_cursor_overlay = !g.en_cursor_overlay;
+            sync_overlay_visibility();
+            InvalidateRect(g.chk_cursor_overlay, nullptr, FALSE);
+        } else if (id == ID_CMB_SHAPE && code == CBN_SELCHANGE) {
+            int sel = static_cast<int>(SendMessageW(g.cmb_shape, CB_GETCURSEL, 0, 0));
+            if (sel >= 0 && sel <= 7) g.shape = static_cast<ParticleShape>(sel);
+        } else if (id == ID_BTN_WIDGET_BROWSE) {
+            browse_widget_image(hwnd);
+            sync_overlay_visibility();
+        } else if (id == ID_BTN_BG_PART_COLOR) {
+            if (pick_color_dialog(hwnd, g.bg_part_color)) {
+                if (!g.game_mode) sync_bg_particles(w, h);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        } else if (id == ID_BTN_CUR_COLOR) {
+            pick_color_dialog(hwnd, g.cur_color);
+        } else if (id == ID_CHK_GRADIENT) {
+            g.en_gradient = !g.en_gradient;
+            InvalidateRect(g.chk_gradient, nullptr, FALSE);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (id == ID_CHK_THREE_COLORS) {
+            g.use_three_colors = !g.use_three_colors;
+            update_tab_visibility();
+            InvalidateRect(g.chk_three_colors, nullptr, FALSE);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (id == ID_BTN_GRAD_C1) {
+            if (pick_color_dialog(hwnd, g.grad_c1)) InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (id == ID_BTN_GRAD_C2) {
+            if (pick_color_dialog(hwnd, g.grad_c2)) InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (id == ID_BTN_GRAD_C3) {
+            if (pick_color_dialog(hwnd, g.grad_c3)) InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (id == ID_BTN_TAB_COLOR) {
+            if (pick_color_dialog(hwnd, g.tab_color)) InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (id == ID_BTN_RUN_CLEAN) {
+            execute_optimization(hwnd);
+        }
+        return 0;
+    }
+
+    case WM_LBUTTONDOWN:
+        if (!g.game_mode && g.en_cursor) {
+            spawn_cursor_particle_to(g.cursor_particles,
+                                     static_cast<float>(LOWORD(lp)),
+                                     static_cast<float>(HIWORD(lp)), 3);
+        }
+        return 0;
+
+    case WM_MOUSEMOVE:
+        if (!g.game_mode && g.en_cursor) {
+            spawn_cursor_particle_to(g.cursor_particles,
+                                     static_cast<float>(LOWORD(lp)),
+                                     static_cast<float>(HIWORD(lp)));
+        }
+        return 0;
+
+    case WM_TIMER: {
+        if (g.game_mode) return 0;
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        update_particles(static_cast<int>(rc.right), static_cast<int>(rc.bottom));
+
+        RECT right_area = { 240, 0, rc.right, rc.bottom };
+        InvalidateRect(hwnd, &right_area, FALSE);
+
+        if (g.en_overlay || g.en_cursor_overlay || g.en_widget) {
+            render_overlay();
+        }
+        return 0;
+    }
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        int w = static_cast<int>(rc.right);
+        int h = static_cast<int>(rc.bottom);
+
+        HDC mem_dc = CreateCompatibleDC(hdc);
+        HBITMAP mem_bmp = CreateCompatibleBitmap(hdc, w, h);
+        HGDIOBJ old_bmp = SelectObject(mem_dc, mem_bmp);
+
+        Graphics gr(mem_dc);
+        gr.SetSmoothingMode(SmoothingModeAntiAlias);
+
+        draw_window_background(gr, w, h);
+
+        Pen div_pen(Color(95, 226, 232, 240), 1.0f);
+        gr.DrawLine(&div_pen, 240.0f, 0.0f, 240.0f, static_cast<float>(h));
+
+        if (!g.game_mode && g.en_particles) {
+            for (const auto& p : g.bg_particles) draw_shape(gr, p, g.shape, p.alpha);
+        }
+
+        if (!g.game_mode) {
+            for (const auto& p : g.cursor_particles) {
+                float t = p.life / p.max_life;
+                BYTE a = static_cast<BYTE>(p.alpha * t);
+                Particle scaled = p;
+                scaled.size = (std::max)(1.5f, p.size * (0.4f + 0.6f * t));
+                draw_shape(gr, scaled, g.shape, a);
+            }
+        }
+
+        SetBkMode(mem_dc, TRANSPARENT);
+        SetTextColor(mem_dc, RGB(248, 250, 252));
+        SelectObject(mem_dc, g.hfont_title);
+        TextOutW(mem_dc, 22, 24, L"WinClean", 8);
+
+        std::wstring title, short_desc, full_desc;
+        get_tab_details(g.current_tab, title, short_desc, full_desc);
+
+        SetTextColor(mem_dc, RGB(255, 255, 255));
+        SelectObject(mem_dc, g.hfont_title);
+        TextOutW(mem_dc, 270, 38, title.c_str(), static_cast<int>(title.size()));
+
+        SetTextColor(mem_dc, RGB(226, 232, 240));
+        SelectObject(mem_dc, g.hfont_normal);
+        TextOutW(mem_dc, 270, 82, short_desc.c_str(), static_cast<int>(short_desc.size()));
+
+        SelectObject(mem_dc, g.hfont_small);
+        if (g.current_tab == TAB_PARTICLES) {
+            std::wstring s1 = L"Количество: " + std::to_wstring(g.bg_count);
+            std::wstring s2 = L"Интенсивность: " + std::to_wstring(g.bg_intensity) + L"%";
+            std::wstring s3 = L"Скорость: " + std::to_wstring(g.bg_speed);
+            std::wstring s4 = L"Ветер: " + std::to_wstring(g.bg_wind - 50);
+            TextOutW(mem_dc, 535, 187, s1.c_str(), static_cast<int>(s1.size()));
+            TextOutW(mem_dc, 535, 229, s2.c_str(), static_cast<int>(s2.size()));
+            TextOutW(mem_dc, 535, 271, s3.c_str(), static_cast<int>(s3.size()));
+            TextOutW(mem_dc, 535, 313, s4.c_str(), static_cast<int>(s4.size()));
+        } else if (g.current_tab == TAB_CURSOR) {
+            std::wstring s1 = L"Количество за раз: " + std::to_wstring(g.cur_count);
+            std::wstring s2 = L"Интенсивность: " + std::to_wstring(g.cur_intensity) + L"%";
+            std::wstring s3 = L"Скорость: " + std::to_wstring(g.cur_speed);
+            TextOutW(mem_dc, 535, 170, s1.c_str(), static_cast<int>(s1.size()));
+            TextOutW(mem_dc, 535, 223, s2.c_str(), static_cast<int>(s2.size()));
+            TextOutW(mem_dc, 535, 276, s3.c_str(), static_cast<int>(s3.size()));
+        } else if (g.current_tab == TAB_WIDGET) {
+            std::wstring s1 = L"Позиция X (лево/право): " + std::to_wstring(g.widget_x_pct) + L"%";
+            std::wstring s2 = L"Позиция Y (верх/низ): " + std::to_wstring(g.widget_y_pct) + L"%";
+            std::wstring s3 = L"Размер: " + std::to_wstring(g.widget_scale) + L"%";
+            std::wstring s4 = L"Прозрачность: " + std::to_wstring(g.widget_alpha) + L"%";
+            TextOutW(mem_dc, 535, 190, s1.c_str(), static_cast<int>(s1.size()));
+            TextOutW(mem_dc, 535, 235, s2.c_str(), static_cast<int>(s2.size()));
+            TextOutW(mem_dc, 535, 280, s3.c_str(), static_cast<int>(s3.size()));
+            TextOutW(mem_dc, 535, 325, s4.c_str(), static_cast<int>(s4.size()));
+        }
+
+        RECT desc_rc = { 270, h - 98, w - 28, h - 46 };
+        SetTextColor(mem_dc, RGB(203, 213, 225));
+        DrawTextW(mem_dc, full_desc.c_str(), -1, &desc_rc, DT_LEFT | DT_TOP | DT_WORDBREAK);
+
+        SetTextColor(mem_dc, g.game_mode ? RGB(253, 224, 71) : RGB(134, 239, 172));
+        TextOutW(mem_dc, 270, h - 32, g.status_text.c_str(),
+                 static_cast<int>(g.status_text.size()));
+
+        BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+        SelectObject(mem_dc, old_bmp);
+        DeleteObject(mem_bmp);
+        DeleteDC(mem_dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_DESTROY:
+        remove_tray_icon();
+        UnregisterHotKey(hwnd, ID_HOTKEY_TOGGLE_OVERLAY);
+        KillTimer(hwnd, 1);
+        g.widget_image.reset();
+        if (g.overlay_hwnd) DestroyWindow(g.overlay_hwnd);
+        if (g.hfont_title) DeleteObject(g.hfont_title);
+        if (g.hfont_normal) DeleteObject(g.hfont_normal);
+        if (g.hfont_small) DeleteObject(g.hfont_small);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
+    INITCOMMONCONTROLSEX icc{};
+    icc.dwSize = sizeof(icc);
+    icc.dwICC = ICC_BAR_CLASSES;
+    InitCommonControlsEx(&icc);
+
+    GdiplusStartupInput gdi_input{};
+    if (GdiplusStartup(&g.gdiplus_token, &gdi_input, nullptr) != Ok) return 0;
+
+    const wchar_t CLASS_NAME[] = L"WinCleanGuiWindow";
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    wc.lpszClassName = CLASS_NAME;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    RegisterClassW(&wc);
+
+    HWND hwnd = CreateWindowExW(
+        0, CLASS_NAME, L"WinClean — Safe PC Optimizer",
+        (WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX) | WS_CLIPCHILDREN,
+        CW_USEDEFAULT, CW_USEDEFAULT, 880, 530,
+        nullptr, nullptr, hInst, nullptr);
+
+    if (!hwnd) {
+        GdiplusShutdown(g.gdiplus_token);
+        return 0;
+    }
+    ShowWindow(hwnd, nCmdShow);
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    GdiplusShutdown(g.gdiplus_token);
+    return 0;
+}
