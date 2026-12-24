@@ -2,6 +2,7 @@
 #include <commdlg.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#pragma comment(lib, "dwmapi.lib")
 #include <objidl.h>
 #include <gdiplus.h>
 #include <shellapi.h>
