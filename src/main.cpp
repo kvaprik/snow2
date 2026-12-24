@@ -79,7 +79,8 @@ enum ControlId {
     ID_BTN_WIDGET_BROWSE = 481,
     ID_TRK_WIDGET_X,
     ID_TRK_WIDGET_Y,
-    ID_TRK_WIDGET_SCALE,
+    ID_TRK_WIDGET_SCALE_X,
+    ID_TRK_WIDGET_SCALE_Y,
     ID_TRK_WIDGET_ALPHA,
 
     ID_HOTKEY_TOGGLE_OVERLAY = 900,
@@ -159,7 +160,8 @@ struct AppState {
 
     int widget_x_pct = 78;
     int widget_y_pct = 62;
-    int widget_scale = 65;
+    int widget_scale_x = 65;
+    int widget_scale_y = 65;
     int widget_alpha = 90;
     std::wstring widget_custom_path;
     std::unique_ptr<Image> widget_image;
@@ -212,7 +214,8 @@ struct AppState {
     HWND chk_widget_motion = nullptr;
     HWND trk_widget_x = nullptr;
     HWND trk_widget_y = nullptr;
-    HWND trk_widget_scale = nullptr;
+    HWND trk_widget_scale_x = nullptr;
+    HWND trk_widget_scale_y = nullptr;
     HWND trk_widget_alpha = nullptr;
 
     HWND chk_temp = nullptr;
@@ -700,9 +703,11 @@ void render_overlay() {
 
         float base_w = g.widget_image ? static_cast<float>(g.widget_image->GetWidth()) : 260.0f;
         float base_h = g.widget_image ? static_cast<float>(g.widget_image->GetHeight()) : 260.0f;
-        float scale = (g.widget_scale / 100.0f) * (sw / 1920.0f * 0.45f + 0.55f) * pulse;
-        float draw_w = (std::max)(48.0f, base_w * scale);
-        float draw_h = (std::max)(48.0f, base_h * scale);
+        float dpi_mul = sw / 1920.0f * 0.45f + 0.55f;
+        float scale_x = (g.widget_scale_x / 100.0f) * dpi_mul * pulse;
+        float scale_y = (g.widget_scale_y / 100.0f) * dpi_mul * pulse;
+        float draw_w = (std::max)(48.0f, base_w * scale_x);
+        float draw_h = (std::max)(48.0f, base_h * scale_y);
 
         float draw_x = (sw - draw_w) * (g.widget_x_pct / 100.0f);
         float draw_y = (sh - draw_h) * (g.widget_y_pct / 100.0f) + bob_y;
@@ -862,7 +867,8 @@ void update_tab_visibility() {
     ShowWindow(g.chk_widget_motion, w_tab ? SW_SHOW : SW_HIDE);
     ShowWindow(g.trk_widget_x, w_tab ? SW_SHOW : SW_HIDE);
     ShowWindow(g.trk_widget_y, w_tab ? SW_SHOW : SW_HIDE);
-    ShowWindow(g.trk_widget_scale, w_tab ? SW_SHOW : SW_HIDE);
+    ShowWindow(g.trk_widget_scale_x, w_tab ? SW_SHOW : SW_HIDE);
+    ShowWindow(g.trk_widget_scale_y, w_tab ? SW_SHOW : SW_HIDE);
     ShowWindow(g.trk_widget_alpha, w_tab ? SW_SHOW : SW_HIDE);
 }
 
@@ -957,7 +963,7 @@ void get_tab_details(TabId tab, std::wstring& title, std::wstring& short_desc, s
         break;
     case TAB_WIDGET:
         title = L"Виджет на ПК";
-        short_desc = L"Своя картинка или GIF, пульс и покачивание.";
+        short_desc = L"Своя картинка или GIF, размер по X/Y, пульс.";
         full_desc = L"Описание: выводит картинку/GIF поверх ПК с пропуском кликов. Ctrl+Alt+H скрывает оверлей.";
         break;
     }
@@ -1060,10 +1066,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g.btn_widget_browse = make_smooth_button(hwnd, ID_BTN_WIDGET_BROWSE, L"Выбрать картинку...", 270, 134, 220, 34);
         g.chk_widget_motion = make_smooth_checkbox(hwnd, ID_CHK_WIDGET_MOTION, L"Пульс и покачивание", 505, 136, 220, 30, false);
 
-        g.trk_widget_x = make_trackbar(hwnd, ID_TRK_WIDGET_X, 185, 0, 100, g.widget_x_pct);
-        g.trk_widget_y = make_trackbar(hwnd, ID_TRK_WIDGET_Y, 230, 0, 100, g.widget_y_pct);
-        g.trk_widget_scale = make_trackbar(hwnd, ID_TRK_WIDGET_SCALE, 275, 20, 200, g.widget_scale);
-        g.trk_widget_alpha = make_trackbar(hwnd, ID_TRK_WIDGET_ALPHA, 320, 10, 100, g.widget_alpha);
+        g.trk_widget_x = make_trackbar(hwnd, ID_TRK_WIDGET_X, 180, 0, 100, g.widget_x_pct);
+        g.trk_widget_y = make_trackbar(hwnd, ID_TRK_WIDGET_Y, 218, 0, 100, g.widget_y_pct);
+        g.trk_widget_scale_x = make_trackbar(hwnd, ID_TRK_WIDGET_SCALE_X, 256, 20, 200, g.widget_scale_x);
+        g.trk_widget_scale_y = make_trackbar(hwnd, ID_TRK_WIDGET_SCALE_Y, 294, 20, 200, g.widget_scale_y);
+        g.trk_widget_alpha = make_trackbar(hwnd, ID_TRK_WIDGET_ALPHA, 332, 10, 100, g.widget_alpha);
 
         WNDCLASSW owc{};
         owc.lpfnWndProc = OverlayProc;
@@ -1272,8 +1279,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (src == g.trk_widget_y) {
             g.widget_y_pct = static_cast<int>(SendMessageW(g.trk_widget_y, TBM_GETPOS, 0, 0));
             if (g.en_widget) render_overlay();
-        } else if (src == g.trk_widget_scale) {
-            g.widget_scale = static_cast<int>(SendMessageW(g.trk_widget_scale, TBM_GETPOS, 0, 0));
+        } else if (src == g.trk_widget_scale_x) {
+            g.widget_scale_x = static_cast<int>(SendMessageW(g.trk_widget_scale_x, TBM_GETPOS, 0, 0));
+            if (g.en_widget) render_overlay();
+        } else if (src == g.trk_widget_scale_y) {
+            g.widget_scale_y = static_cast<int>(SendMessageW(g.trk_widget_scale_y, TBM_GETPOS, 0, 0));
             if (g.en_widget) render_overlay();
         } else if (src == g.trk_widget_alpha) {
             g.widget_alpha = static_cast<int>(SendMessageW(g.trk_widget_alpha, TBM_GETPOS, 0, 0));
@@ -1473,12 +1483,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (g.current_tab == TAB_WIDGET) {
             std::wstring s1 = L"Позиция X (лево/право): " + std::to_wstring(g.widget_x_pct) + L"%";
             std::wstring s2 = L"Позиция Y (верх/низ): " + std::to_wstring(g.widget_y_pct) + L"%";
-            std::wstring s3 = L"Размер: " + std::to_wstring(g.widget_scale) + L"%";
-            std::wstring s4 = L"Прозрачность: " + std::to_wstring(g.widget_alpha) + L"%";
-            TextOutW(mem_dc, 535, 190, s1.c_str(), static_cast<int>(s1.size()));
-            TextOutW(mem_dc, 535, 235, s2.c_str(), static_cast<int>(s2.size()));
-            TextOutW(mem_dc, 535, 280, s3.c_str(), static_cast<int>(s3.size()));
-            TextOutW(mem_dc, 535, 325, s4.c_str(), static_cast<int>(s4.size()));
+            std::wstring s3 = L"Размер X (ширина): " + std::to_wstring(g.widget_scale_x) + L"%";
+            std::wstring s4 = L"Размер Y (высота): " + std::to_wstring(g.widget_scale_y) + L"%";
+            std::wstring s5 = L"Прозрачность: " + std::to_wstring(g.widget_alpha) + L"%";
+            TextOutW(mem_dc, 535, 185, s1.c_str(), static_cast<int>(s1.size()));
+            TextOutW(mem_dc, 535, 223, s2.c_str(), static_cast<int>(s2.size()));
+            TextOutW(mem_dc, 535, 261, s3.c_str(), static_cast<int>(s3.size()));
+            TextOutW(mem_dc, 535, 299, s4.c_str(), static_cast<int>(s4.size()));
+            TextOutW(mem_dc, 535, 337, s5.c_str(), static_cast<int>(s5.size()));
         }
 
         RECT desc_rc = { 270, h - 98, w - 28, h - 46 };
