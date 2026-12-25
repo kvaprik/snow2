@@ -44,6 +44,7 @@ enum ControlId {
     ID_NAV_CURSOR,
     ID_NAV_THEME,
     ID_NAV_WIDGET,
+    ID_NAV_ROOM,
 
     ID_CHK_TEMP = 201,
     ID_CHK_DNS,
@@ -56,6 +57,7 @@ enum ControlId {
     ID_CHK_WIDGET_MOTION,
 
     ID_BTN_RUN_CLEAN = 301,
+    ID_BTN_OPEN_ROOM = 302,
 
     ID_CMB_SHAPE = 401,
     ID_TRK_BG_COUNT,
@@ -83,6 +85,23 @@ enum ControlId {
     ID_TRK_WIDGET_SCALE_Y,
     ID_TRK_WIDGET_ALPHA,
 
+    ID_ROOM_LIGHT_GARLAND = 501,
+    ID_ROOM_LIGHT_BULBS,
+    ID_ROOM_LIGHT_BOTH,
+    ID_ROOM_SEASON_WINTER,
+    ID_ROOM_SEASON_SPRING,
+    ID_ROOM_SEASON_SUMMER,
+    ID_ROOM_SEASON_AUTUMN,
+    ID_ROOM_TOD_MORNING,
+    ID_ROOM_TOD_DAY,
+    ID_ROOM_TOD_SUNSET,
+    ID_ROOM_TOD_NIGHT,
+    ID_ROOM_WEATHER_SUN,
+    ID_ROOM_WEATHER_RAIN,
+    ID_ROOM_WEATHER_SNOW,
+    ID_ROOM_CLEAR_TOYS,
+    ID_ROOM_TRK_ROT,
+
     ID_HOTKEY_TOGGLE_OVERLAY = 900,
     ID_TRAY_ICON = 910,
     ID_TRAY_RESTORE = 911,
@@ -95,7 +114,8 @@ enum TabId {
     TAB_PARTICLES,
     TAB_CURSOR,
     TAB_THEME,
-    TAB_WIDGET
+    TAB_WIDGET,
+    TAB_ROOM
 };
 
 enum ParticleShape {
@@ -107,6 +127,54 @@ enum ParticleShape {
     SHAPE_SPARK,
     SHAPE_HEART,
     SHAPE_PIXEL
+};
+
+enum RoomLightMode {
+    LIGHT_GARLAND = 0,
+    LIGHT_BULBS,
+    LIGHT_BOTH
+};
+
+enum RoomSeason {
+    SEASON_WINTER = 0,
+    SEASON_SPRING,
+    SEASON_SUMMER,
+    SEASON_AUTUMN
+};
+
+enum RoomTimeOfDay {
+    TOD_MORNING = 0,
+    TOD_DAY,
+    TOD_SUNSET,
+    TOD_NIGHT
+};
+
+enum RoomWeather {
+    WEATHER_SUN = 0,
+    WEATHER_RAIN,
+    WEATHER_SNOW
+};
+
+enum ToyType {
+    TOY_BALL_RED = 0,
+    TOY_BALL_GOLD,
+    TOY_BALL_BLUE,
+    TOY_BELL,
+    TOY_CANDY,
+    TOY_STAR,
+    TOY_GIFT
+};
+
+struct PlacedToy {
+    float norm_x; // -1..1 относительно центра ёлки
+    float norm_y; // 0..1 сверху вниз по ёлке
+    ToyType type;
+};
+
+struct WeatherDrop {
+    float x, y;
+    float vx, vy;
+    float size;
 };
 
 struct Particle {
@@ -170,6 +238,19 @@ struct AppState {
     int widget_frame_tick = 0;
     GUID widget_frame_dim{};
 
+    // Уютная комната
+    HWND room_hwnd = nullptr;
+    bool box_open = false;
+    ToyType selected_toy = TOY_BALL_RED;
+    RoomLightMode room_light = LIGHT_BOTH;
+    RoomSeason room_season = SEASON_WINTER;
+    RoomTimeOfDay room_tod = TOD_NIGHT;
+    RoomWeather room_weather = WEATHER_SNOW;
+    int room_rot_deg = 0;
+    float room_phase = 0.0f;
+    std::vector<PlacedToy> tree_toys;
+    std::vector<WeatherDrop> weather_drops;
+
     float anim_phase = 0.0f;
     POINT last_screen_cursor{ -9999, -9999 };
     std::wstring status_text = L"Готово. Ctrl+Alt+H — скрыть оверлей.";
@@ -190,6 +271,7 @@ struct AppState {
     bool allow_close = false;
 
     HWND btn_run_clean = nullptr;
+    HWND btn_open_room = nullptr;
 
     HWND cmb_shape = nullptr;
     HWND trk_bg_count = nullptr;
@@ -227,14 +309,15 @@ struct AppState {
     HWND chk_cursor_overlay = nullptr;
     HWND chk_game_mode = nullptr;
 
-    HWND nav_btns[6]{};
-    const wchar_t* nav_labels[6] = {
+    HWND nav_btns[7]{};
+    const wchar_t* nav_labels[7] = {
         L"Очистка TEMP",
         L"Сброс DNS",
         L"Частицы (фон)",
         L"След курсора",
         L"Цвет фона",
-        L"Виджет на ПК"
+        L"Виджет на ПК",
+        L"Уютная комната"
     };
 } g;
 
@@ -507,6 +590,462 @@ void draw_fallback_widget(Graphics& gr, float x, float y, float w, float h, BYTE
     SolidBrush eye(Color(alpha, 30, 41, 59));
     gr.FillEllipse(&eye, x + w * 0.37f, y + h * 0.41f, w * 0.07f, h * 0.09f);
     gr.FillEllipse(&eye, x + w * 0.56f, y + h * 0.41f, w * 0.07f, h * 0.09f);
+}
+
+// --- Уютная комната (псевдо-3D ёлка, коробка, свет, окно и погода) ---
+RectF get_room_window_rect(int w, int h) {
+    return RectF(w * 0.07f, h * 0.17f, w * 0.34f, h * 0.44f);
+}
+
+RectF get_room_tree_rect(int w, int h) {
+    return RectF(w * 0.46f, h * 0.20f, w * 0.32f, h * 0.62f);
+}
+
+RectF get_room_box_rect(int w, int h) {
+    return RectF(w * 0.80f, h * 0.63f, w * 0.14f, h * 0.18f);
+}
+
+void init_room_weather(const RectF& win) {
+    g.weather_drops.clear();
+    int count = (g.room_weather == WEATHER_RAIN) ? 75 : (g.room_weather == WEATHER_SNOW ? 55 : 0);
+    for (int i = 0; i < count; ++i) {
+        WeatherDrop d{};
+        d.x = win.X + static_cast<float>(rand() % std::max(1, static_cast<int>(win.Width)));
+        d.y = win.Y + static_cast<float>(rand() % std::max(1, static_cast<int>(win.Height)));
+        if (g.room_weather == WEATHER_RAIN) {
+            d.vx = -1.6f;
+            d.vy = 6.5f + (rand() % 40) / 10.0f;
+            d.size = 10.0f + (rand() % 8);
+        } else {
+            d.vx = ((rand() % 100) / 100.0f - 0.5f) * 0.9f;
+            d.vy = 0.9f + (rand() % 20) / 10.0f;
+            d.size = 2.5f + (rand() % 3);
+        }
+        g.weather_drops.push_back(d);
+    }
+}
+
+void draw_toy_icon(Graphics& gr, ToyType t, float cx, float cy, float r) {
+    if (t == TOY_BALL_RED || t == TOY_BALL_GOLD || t == TOY_BALL_BLUE) {
+        COLORREF c = (t == TOY_BALL_RED) ? RGB(239, 68, 68)
+                     : (t == TOY_BALL_GOLD) ? RGB(250, 204, 21)
+                                            : RGB(56, 189, 248);
+        SolidBrush cap(Color(255, 226, 232, 240));
+        gr.FillRectangle(&cap, cx - r * 0.25f, cy - r * 1.25f, r * 0.5f, r * 0.35f);
+
+        LinearGradientBrush b(PointF(cx - r, cy - r), PointF(cx + r, cy + r),
+                              to_gp(shift_color(c, 55), 255), to_gp(shift_color(c, -55), 255));
+        gr.FillEllipse(&b, cx - r, cy - r, r * 2.0f, r * 2.0f);
+
+        SolidBrush hi(Color(150, 255, 255, 255));
+        gr.FillEllipse(&hi, cx - r * 0.55f, cy - r * 0.6f, r * 0.45f, r * 0.32f);
+    } else if (t == TOY_BELL) {
+        GraphicsPath p;
+        p.AddBezier(cx, cy - r, cx - r * 0.9f, cy - r * 0.3f, cx - r * 0.9f, cy + r * 0.5f, cx - r * 1.15f, cy + r * 0.85f);
+        p.AddLine(cx - r * 1.15f, cy + r * 0.85f, cx + r * 1.15f, cy + r * 0.85f);
+        p.AddBezier(cx + r * 0.9f, cy + r * 0.5f, cx + r * 0.9f, cy - r * 0.3f, cx, cy - r, cx, cy - r);
+        SolidBrush b(Color(255, 251, 191, 36));
+        gr.FillPath(&b, &p);
+        SolidBrush cl(Color(255, 180, 83, 9));
+        gr.FillEllipse(&cl, cx - r * 0.25f, cy + r * 0.72f, r * 0.5f, r * 0.4f);
+    } else if (t == TOY_CANDY) {
+        Pen cane(Color(255, 248, 250, 252), r * 0.48f);
+        cane.SetStartCap(LineCapRound);
+        cane.SetEndCap(LineCapRound);
+        gr.DrawLine(&cane, cx - r * 0.3f, cy + r, cx - r * 0.3f, cy - r * 0.2f);
+        gr.DrawArc(&cane, cx - r * 0.3f, cy - r, r * 1.1f, r * 1.1f, 180.0f, 180.0f);
+        Pen stripe(Color(255, 239, 68, 68), r * 0.2f);
+        gr.DrawLine(&stripe, cx - r * 0.3f, cy + r * 0.55f, cx - r * 0.3f, cy + r * 0.1f);
+    } else if (t == TOY_STAR) {
+        PointF pts[10];
+        for (int i = 0; i < 10; ++i) {
+            float rad = (i % 2 == 0) ? r * 1.25f : r * 0.52f;
+            float ang = (i * 36.0f - 90.0f) * 3.14159265f / 180.0f;
+            pts[i] = PointF(cx + std::cos(ang) * rad, cy + std::sin(ang) * rad);
+        }
+        SolidBrush b(Color(255, 253, 224, 71));
+        gr.FillPolygon(&b, pts, 10);
+    } else {
+        SolidBrush box(Color(255, 168, 85, 247));
+        gr.FillRectangle(&box, cx - r, cy - r * 0.7f, r * 2.0f, r * 1.7f);
+        SolidBrush rib(Color(255, 250, 204, 21));
+        gr.FillRectangle(&rib, cx - r * 0.2f, cy - r * 0.7f, r * 0.4f, r * 1.7f);
+        gr.FillRectangle(&rib, cx - r, cy - r * 0.05f, r * 2.0f, r * 0.35f);
+    }
+}
+
+void draw_room_scene(Graphics& gr, int w, int h) {
+    // Стены и пол
+    COLORREF wall_top = (g.room_tod == TOD_NIGHT) ? RGB(22, 26, 48)
+                        : (g.room_tod == TOD_SUNSET) ? RGB(76, 44, 62)
+                        : (g.room_tod == TOD_MORNING) ? RGB(104, 92, 118)
+                                                      : RGB(126, 116, 134);
+    COLORREF wall_bot = shift_color(wall_top, 18);
+    LinearGradientBrush wall_br(Point(0, 0), Point(0, static_cast<int>(h * 0.76f)),
+                              to_gp(wall_top, 255), to_gp(wall_bot, 255));
+    gr.FillRectangle(&wall_br, 0, 0, w, static_cast<int>(h * 0.76f));
+
+    COLORREF floor_c = (g.room_tod == TOD_NIGHT) ? RGB(36, 24, 20) : RGB(86, 56, 40);
+    LinearGradientBrush floor_br(Point(0, static_cast<int>(h * 0.76f)), Point(0, h),
+                               to_gp(floor_c, 255), to_gp(shift_color(floor_c, -18), 255));
+    gr.FillRectangle(&floor_br, 0, static_cast<int>(h * 0.76f), w, h - static_cast<int>(h * 0.76f));
+
+    // Ковёр под ёлкой
+    SolidBrush rug(Color(180, 127, 29, 29));
+    gr.FillEllipse(&rug, w * 0.40f, h * 0.74f, w * 0.44f, h * 0.16f);
+
+    // Окно
+    RectF win = get_room_window_rect(w, h);
+    COLORREF sky1 = RGB(15, 23, 42), sky2 = RGB(30, 41, 59);
+    if (g.room_tod == TOD_DAY) { sky1 = RGB(56, 189, 248); sky2 = RGB(186, 230, 253); }
+    else if (g.room_tod == TOD_MORNING) { sky1 = RGB(251, 146, 60); sky2 = RGB(254, 215, 170); }
+    else if (g.room_tod == TOD_SUNSET) { sky1 = RGB(190, 24, 93); sky2 = RGB(251, 146, 60); }
+
+    LinearGradientBrush sky_br(PointF(win.X, win.Y), PointF(win.X, win.GetBottom()),
+                             to_gp(sky1, 255), to_gp(sky2, 255));
+    gr.FillRectangle(&sky_br, win);
+
+    // Солнце или луна
+    if (g.room_weather == WEATHER_SUN && g.room_tod != TOD_NIGHT) {
+        SolidBrush sun(Color(235, 253, 224, 71));
+        gr.FillEllipse(&sun, win.GetRight() - 74.0f, win.Y + 20.0f, 44.0f, 44.0f);
+    } else if (g.room_tod == TOD_NIGHT) {
+        SolidBrush moon(Color(220, 241, 245, 249));
+        gr.FillEllipse(&moon, win.GetRight() - 68.0f, win.Y + 22.0f, 34.0f, 34.0f);
+    }
+
+    // Пейзаж за окном по сезону
+    COLORREF ground_c = RGB(226, 232, 240);
+    COLORREF tree_c = RGB(71, 85, 105);
+    if (g.room_season == SEASON_SPRING) { ground_c = RGB(74, 222, 128); tree_c = RGB(134, 239, 172); }
+    else if (g.room_season == SEASON_SUMMER) { ground_c = RGB(22, 163, 74); tree_c = RGB(21, 128, 61); }
+    else if (g.room_season == SEASON_AUTUMN) { ground_c = RGB(217, 119, 6); tree_c = RGB(234, 88, 12); }
+
+    SolidBrush gnd_br(to_gp(ground_c, 255));
+    gr.FillRectangle(&gnd_br, win.X, win.GetBottom() - 48.0f, win.Width, 48.0f);
+    SolidBrush hill_tree(to_gp(tree_c, 255));
+    gr.FillEllipse(&hill_tree, win.X + 18.0f, win.GetBottom() - 88.0f, 76.0f, 52.0f);
+    gr.FillEllipse(&hill_tree, win.X + 76.0f, win.GetBottom() - 76.0f, 64.0f, 42.0f);
+
+    // Осадки за окном
+    for (const auto& d : g.weather_drops) {
+        if (g.room_weather == WEATHER_RAIN) {
+            Pen rp(Color(180, 186, 230, 253), 1.6f);
+            gr.DrawLine(&rp, d.x, d.y, d.x + d.vx * 2.5f, d.y + d.size);
+        } else if (g.room_weather == WEATHER_SNOW) {
+            SolidBrush sb(Color(225, 255, 255, 255));
+            gr.FillEllipse(&sb, d.x, d.y, d.size, d.size);
+        }
+    }
+
+    // Рама окна
+    Pen frame_pen(Color(255, 241, 245, 249), 8.0f);
+    gr.DrawRectangle(&frame_pen, win);
+    Pen cross_pen(Color(255, 241, 245, 249), 4.0f);
+    gr.DrawLine(&cross_pen, win.X + win.Width * 0.5f, win.Y, win.X + win.Width * 0.5f, win.GetBottom());
+    gr.DrawLine(&cross_pen, win.X, win.Y + win.Height * 0.5f, win.GetRight(), win.Y + win.Height * 0.5f);
+
+    // Псевдо-3D ёлка
+    RectF tr = get_room_tree_rect(w, h);
+    float cx = tr.X + tr.Width * 0.5f;
+    float rot_rad = g.room_rot_deg * 3.14159265f / 180.0f;
+    float depth_scale = 0.72f + 0.28f * std::cos(rot_rad);
+
+    // Ствол
+    SolidBrush trunk(Color(255, 92, 58, 33));
+    gr.FillRectangle(&trunk, cx - tr.Width * 0.08f, tr.GetBottom() - 28.0f, tr.Width * 0.16f, 32.0f);
+
+    // Ярусы хвои с 3D-градиентом
+    const int tiers = 4;
+    for (int i = 0; i < tiers; ++i) {
+        float t0 = static_cast<float>(i) / tiers;
+        float t1 = static_cast<float>(i + 1) / tiers;
+        float top_y = tr.Y + t0 * (tr.Height - 28.0f);
+        float bot_y = tr.Y + 38.0f + t1 * (tr.Height - 48.0f);
+        float half_w = (tr.Width * (0.20f + 0.34f * t1)) * depth_scale;
+
+        PointF left_poly[3] = {
+            PointF(cx, top_y),
+            PointF(cx - half_w, bot_y),
+            PointF(cx + std::sin(rot_rad) * 14.0f, bot_y - 6.0f)
+        };
+        PointF right_poly[3] = {
+            PointF(cx, top_y),
+            PointF(cx + std::sin(rot_rad) * 14.0f, bot_y - 6.0f),
+            PointF(cx + half_w, bot_y)
+        };
+
+        SolidBrush l_br(Color(255, 22, 101, 52));
+        SolidBrush r_br(Color(255, 15, 76, 40));
+        gr.FillPolygon(&l_br, left_poly, 3);
+        gr.FillPolygon(&r_br, right_poly, 3);
+    }
+
+    // Звезда на макушке
+    draw_toy_icon(gr, TOY_STAR, cx, tr.Y + 4.0f, 14.0f);
+
+    // Игрушки на ёлке
+    for (const auto& toy : g.tree_toys) {
+        float half_w = (tr.Width * (0.14f + 0.36f * toy.norm_y)) * depth_scale;
+        float tx = cx + toy.norm_x * half_w;
+        float ty = tr.Y + 24.0f + toy.norm_y * (tr.Height - 66.0f);
+        draw_toy_icon(gr, toy.type, tx, ty, 10.0f);
+    }
+
+    // Гирлянда на ёлке
+    if (g.room_light == LIGHT_GARLAND || g.room_light == LIGHT_BOTH) {
+        COLORREF bulb_cols[4] = { RGB(248, 113, 113), RGB(250, 204, 21), RGB(56, 189, 248), RGB(74, 222, 128) };
+        for (int i = 0; i < 24; ++i) {
+            float fy = tr.Y + 34.0f + (i / 23.0f) * (tr.Height - 76.0f);
+            float span = (tr.Width * (0.14f + 0.34f * (i / 23.0f))) * depth_scale * 0.85f;
+            float fx = cx + std::sin(i * 1.15f + g.room_phase * 0.4f) * span;
+            int blink = static_cast<int>((std::sin(g.room_phase * 3.0f + i * 0.8f) + 1.0f) * 127.0f);
+            BYTE a = static_cast<BYTE>(std::clamp(110 + blink / 2, 110, 255));
+            SolidBrush gb(to_gp(bulb_cols[i % 4], a));
+            gr.FillEllipse(&gb, fx - 4.5f, fy - 4.5f, 9.0f, 9.0f);
+        }
+    }
+
+    // Коробка с игрушками/подарками
+    RectF box = get_room_box_rect(w, h);
+    SolidBrush box_body(Color(255, 146, 64, 14));
+    gr.FillRectangle(&box_body, box);
+    Pen box_border(Color(255, 251, 191, 36), 2.2f);
+    gr.DrawRectangle(&box_border, box);
+    float lid_lift = g.box_open ? -16.0f : 0.0f;
+    SolidBrush lid(Color(255, 180, 83, 9));
+    gr.FillRectangle(&lid, box.X - 4.0f, box.Y + lid_lift - 12.0f, box.Width + 8.0f, 16.0f);
+
+    SetBkMode(GetDC(g.room_hwnd), TRANSPARENT);
+    FontFamily ff(L"Segoe UI");
+    Font f_lbl(&ff, 11.0f, FontStyleBold, UnitPixel);
+    SolidBrush lbl_br(Color(245, 254, 243, 199));
+    gr.DrawString(g.box_open ? L"Коробка (открыта)" : L"Коробка игрушек", -1, &f_lbl,
+                  PointF(box.X - 4.0f, box.GetBottom() + 6.0f), &lbl_br);
+
+    // Тёплый свет лампочек поверх комнаты
+    if (g.room_light == LIGHT_BULBS || g.room_light == LIGHT_BOTH) {
+        SolidBrush lamp_glow(Color(245, 254, 240, 138));
+        gr.FillEllipse(&lamp_glow, w * 0.56f, 12.0f, 68.0f, 18.0f);
+        LinearGradientBrush warm(Point(0, 0), Point(0, h),
+                               Color(56, 253, 224, 71), Color(6, 253, 224, 71));
+        gr.FillRectangle(&warm, 0, 0, w, h);
+    }
+
+    // Панель выбора игрушек при открытой коробке
+    if (g.box_open) {
+        RectF pal(w * 0.44f, h * 0.04f, w * 0.52f, 54.0f);
+        GraphicsPath pp;
+        add_rounded_rect_path(pp, pal.X, pal.Y, pal.Width, pal.Height, 10.0f);
+        SolidBrush pbg(Color(225, 15, 23, 42));
+        Pen ppen(Color(200, 196, 181, 253), 1.2f);
+        gr.FillPath(&pbg, &pp);
+        gr.DrawPath(&ppen, &pp);
+
+        for (int i = 0; i < 7; ++i) {
+            float ix = pal.X + 26.0f + i * 54.0f;
+            float iy = pal.Y + 27.0f;
+            if (static_cast<int>(g.selected_toy) == i) {
+                Pen sel(Color(255, 250, 204, 21), 2.0f);
+                gr.DrawEllipse(&sel, ix - 18.0f, iy - 18.0f, 36.0f, 36.0f);
+            }
+            draw_toy_icon(gr, static_cast<ToyType>(i), ix, iy, 9.5f);
+        }
+    }
+}
+
+LRESULT CALLBACK RoomProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE: {
+        init_room_weather(get_room_window_rect(900, 560));
+        if (g.tree_toys.empty()) {
+            g.tree_toys.push_back({ -0.35f, 0.35f, TOY_BALL_RED });
+            g.tree_toys.push_back({ 0.40f, 0.55f, TOY_BALL_GOLD });
+            g.tree_toys.push_back({ -0.15f, 0.78f, TOY_GIFT });
+        }
+
+        const wchar_t* btns[] = {
+            L"Гирлянда", L"Лампочки", L"Оба",
+            L"Зима", L"Весна", L"Лето", L"Осень",
+            L"Утро", L"День", L"Закат", L"Ночь",
+            L"Солнце", L"Дождь", L"Снег",
+            L"Снять игрушки"
+        };
+        int ids[] = {
+            ID_ROOM_LIGHT_GARLAND, ID_ROOM_LIGHT_BULBS, ID_ROOM_LIGHT_BOTH,
+            ID_ROOM_SEASON_WINTER, ID_ROOM_SEASON_SPRING, ID_ROOM_SEASON_SUMMER, ID_ROOM_SEASON_AUTUMN,
+            ID_ROOM_TOD_MORNING, ID_ROOM_TOD_DAY, ID_ROOM_TOD_SUNSET, ID_ROOM_TOD_NIGHT,
+            ID_ROOM_WEATHER_SUN, ID_ROOM_WEATHER_RAIN, ID_ROOM_WEATHER_SNOW,
+            ID_ROOM_CLEAR_TOYS
+        };
+        int x = 14;
+        for (int i = 0; i < 15; ++i) {
+            int bw = (i == 14) ? 120 : 66;
+            if (x + bw > 880) break;
+            HWND b = CreateWindowW(L"BUTTON", btns[i], WS_CHILD | WS_VISIBLE,
+                                   x, 502, bw, 28, hwnd, (HMENU)(INT_PTR)ids[i], nullptr, nullptr);
+            SendMessageW(b, WM_SETFONT, (WPARAM)g.hfont_small, TRUE);
+            x += bw + 4;
+        }
+        HWND trk = CreateWindowW(TRACKBAR_CLASSW, L"", WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS,
+                                 725, 466, 150, 26, hwnd, (HMENU)ID_ROOM_TRK_ROT, nullptr, nullptr);
+        SendMessageW(trk, TBM_SETRANGE, TRUE, MAKELPARAM(-45, 45));
+        SendMessageW(trk, TBM_SETPOS, TRUE, g.room_rot_deg);
+
+        SetTimer(hwnd, 2, 33, nullptr);
+        return 0;
+    }
+
+    case WM_HSCROLL:
+        if ((HWND)lp == GetDlgItem(hwnd, ID_ROOM_TRK_ROT)) {
+            g.room_rot_deg = static_cast<int>(SendMessageW((HWND)lp, TBM_GETPOS, 0, 0));
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+
+    case WM_COMMAND: {
+        int id = LOWORD(wp);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        RectF win = get_room_window_rect(static_cast<int>(rc.right), static_cast<int>(rc.bottom));
+
+        if (id == ID_ROOM_LIGHT_GARLAND) g.room_light = LIGHT_GARLAND;
+        else if (id == ID_ROOM_LIGHT_BULBS) g.room_light = LIGHT_BULBS;
+        else if (id == ID_ROOM_LIGHT_BOTH) g.room_light = LIGHT_BOTH;
+        else if (id == ID_ROOM_SEASON_WINTER) g.room_season = SEASON_WINTER;
+        else if (id == ID_ROOM_SEASON_SPRING) g.room_season = SEASON_SPRING;
+        else if (id == ID_ROOM_SEASON_SUMMER) g.room_season = SEASON_SUMMER;
+        else if (id == ID_ROOM_SEASON_AUTUMN) g.room_season = SEASON_AUTUMN;
+        else if (id == ID_ROOM_TOD_MORNING) g.room_tod = TOD_MORNING;
+        else if (id == ID_ROOM_TOD_DAY) g.room_tod = TOD_DAY;
+        else if (id == ID_ROOM_TOD_SUNSET) g.room_tod = TOD_SUNSET;
+        else if (id == ID_ROOM_TOD_NIGHT) g.room_tod = TOD_NIGHT;
+        else if (id == ID_ROOM_WEATHER_SUN) { g.room_weather = WEATHER_SUN; init_room_weather(win); }
+        else if (id == ID_ROOM_WEATHER_RAIN) { g.room_weather = WEATHER_RAIN; init_room_weather(win); }
+        else if (id == ID_ROOM_WEATHER_SNOW) { g.room_weather = WEATHER_SNOW; init_room_weather(win); }
+        else if (id == ID_ROOM_CLEAR_TOYS) g.tree_toys.clear();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_LBUTTONDOWN: {
+        float mx = static_cast<float>(LOWORD(lp));
+        float my = static_cast<float>(HIWORD(lp));
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        int w = static_cast<int>(rc.right), h = static_cast<int>(rc.bottom);
+
+        RectF box = get_room_box_rect(w, h);
+        if (mx >= box.X - 8 && mx <= box.GetRight() + 8 && my >= box.Y - 28 && my <= box.GetBottom() + 8) {
+            g.box_open = !g.box_open;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+
+        if (g.box_open) {
+            RectF pal(w * 0.44f, h * 0.04f, w * 0.52f, 54.0f);
+            if (mx >= pal.X && mx <= pal.GetRight() && my >= pal.Y && my <= pal.GetBottom()) {
+                int idx = static_cast<int>((mx - pal.X - 4.0f) / 54.0f);
+                if (idx >= 0 && idx < 7) {
+                    g.selected_toy = static_cast<ToyType>(idx);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+        }
+
+        RectF tr = get_room_tree_rect(w, h);
+        if (mx >= tr.X && mx <= tr.GetRight() && my >= tr.Y + 18 && my <= tr.GetBottom() - 20) {
+            float cx = tr.X + tr.Width * 0.5f;
+            float ny = std::clamp((my - (tr.Y + 24.0f)) / (tr.Height - 66.0f), 0.05f, 0.96f);
+            float half_w = (std::max)(18.0f, tr.Width * (0.14f + 0.36f * ny));
+            float nx = std::clamp((mx - cx) / half_w, -0.92f, 0.92f);
+            g.tree_toys.push_back({ nx, ny, g.selected_toy });
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    }
+
+    case WM_RBUTTONDOWN: {
+        if (!g.tree_toys.empty()) g.tree_toys.pop_back();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_TIMER: {
+        if (g.game_mode) return 0;
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        int w = static_cast<int>(rc.right), h = static_cast<int>(rc.bottom);
+        RectF win = get_room_window_rect(w, h);
+        g.room_phase += 0.08f;
+
+        for (auto& d : g.weather_drops) {
+            d.x += d.vx;
+            d.y += d.vy;
+            if (d.y > win.GetBottom() - 6.0f) {
+                d.y = win.Y + 4.0f;
+                d.x = win.X + static_cast<float>(rand() % std::max(1, static_cast<int>(win.Width)));
+            }
+            if (d.x < win.X) d.x = win.GetRight() - 4.0f;
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        int w = static_cast<int>(rc.right), h = static_cast<int>(rc.bottom);
+
+        HDC mem_dc = CreateCompatibleDC(hdc);
+        HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+        HGDIOBJ old = SelectObject(mem_dc, bmp);
+
+        Graphics gr(mem_dc);
+        gr.SetSmoothingMode(SmoothingModeAntiAlias);
+        draw_room_scene(gr, w, h);
+
+        BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+        SelectObject(mem_dc, old);
+        DeleteObject(bmp);
+        DeleteDC(mem_dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_CLOSE:
+        KillTimer(hwnd, 2);
+        ShowWindow(hwnd, SW_HIDE);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void open_room_window(HWND owner) {
+    if (g.game_mode) return;
+    if (!g.room_hwnd) {
+        WNDCLASSW rwc{};
+        rwc.lpfnWndProc = RoomProc;
+        rwc.hInstance = GetModuleHandleW(nullptr);
+        rwc.lpszClassName = L"WinCleanCozyRoomWindow";
+        rwc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        RegisterClassW(&rwc);
+
+        g.room_hwnd = CreateWindowExW(
+            0, L"WinCleanCozyRoomWindow", L"WinClean — Уютная комната",
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+            CW_USEDEFAULT, CW_USEDEFAULT, 910, 585,
+            owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (g.room_hwnd) apply_modern_frame(g.room_hwnd);
+    }
+    if (g.room_hwnd) {
+        SetTimer(g.room_hwnd, 2, 33, nullptr);
+        ShowWindow(g.room_hwnd, SW_SHOW);
+        SetForegroundWindow(g.room_hwnd);
+    }
 }
 
 void sync_bg_particles(int width, int height) {
@@ -810,6 +1349,10 @@ void set_game_mode(HWND hwnd, bool enable) {
         g.overlay_cursor_particles.clear();
 
         KillTimer(hwnd, 1);
+        if (g.room_hwnd) {
+            KillTimer(g.room_hwnd, 2);
+            ShowWindow(g.room_hwnd, SW_HIDE);
+        }
         if (g.overlay_hwnd) ShowWindow(g.overlay_hwnd, SW_HIDE);
         ensure_tray_icon(hwnd);
         ShowWindow(hwnd, SW_HIDE);
@@ -839,6 +1382,7 @@ void set_game_mode(HWND hwnd, bool enable) {
 
 void update_tab_visibility() {
     ShowWindow(g.btn_run_clean, (g.current_tab == TAB_TEMP || g.current_tab == TAB_DNS) ? SW_SHOW : SW_HIDE);
+    ShowWindow(g.btn_open_room, (g.current_tab == TAB_ROOM) ? SW_SHOW : SW_HIDE);
 
     bool p_tab = (g.current_tab == TAB_PARTICLES);
     ShowWindow(g.cmb_shape, p_tab ? SW_SHOW : SW_HIDE);
@@ -966,12 +1510,18 @@ void get_tab_details(TabId tab, std::wstring& title, std::wstring& short_desc, s
         short_desc = L"Своя картинка или GIF, размер по X/Y, пульс.";
         full_desc = L"Описание: выводит картинку/GIF поверх ПК с пропуском кликов. Ctrl+Alt+H скрывает оверлей.";
         break;
+    case TAB_ROOM:
+        title = L"Уютная комната";
+        short_desc = L"Ёлка в 2.5D, коробка игрушек, свет, погода и сезон.";
+        full_desc = L"Описание: открой окно комнаты — кликай по коробке для выбора игрушек, по ёлке для украшения, ПКМ снимает игрушку.";
+        break;
     }
 }
 
 std::wstring get_button_text(int ctl_id) {
     switch (ctl_id) {
     case ID_BTN_RUN_CLEAN: return L"Запустить";
+    case ID_BTN_OPEN_ROOM: return L"Открыть комнату";
     case ID_BTN_BG_PART_COLOR: return L"Цвет частиц...";
     case ID_BTN_CUR_COLOR: return L"Цвет следа...";
     case ID_BTN_GRAD_C1: return L"Цвет 1...";
@@ -1006,29 +1556,30 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                     CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
 
-        int nav_ids[6] = {
-            ID_NAV_TEMP, ID_NAV_DNS, ID_NAV_PARTICLES, ID_NAV_CURSOR, ID_NAV_THEME, ID_NAV_WIDGET
+        int nav_ids[7] = {
+            ID_NAV_TEMP, ID_NAV_DNS, ID_NAV_PARTICLES, ID_NAV_CURSOR, ID_NAV_THEME, ID_NAV_WIDGET, ID_NAV_ROOM
         };
 
-        for (int i = 0; i < 6; ++i) {
-            int y = 68 + i * 44;
+        for (int i = 0; i < 7; ++i) {
+            int y = 66 + i * 38;
             g.nav_btns[i] = CreateWindowW(
                 L"BUTTON", g.nav_labels[i],
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-                16, y, 162, 36, hwnd, (HMENU)(INT_PTR)nav_ids[i], nullptr, nullptr);
+                16, y, 162, 32, hwnd, (HMENU)(INT_PTR)nav_ids[i], nullptr, nullptr);
         }
 
-        g.chk_temp = make_smooth_checkbox(hwnd, ID_CHK_TEMP, L"", 192, 75, 24, 24);
-        g.chk_dns = make_smooth_checkbox(hwnd, ID_CHK_DNS, L"", 192, 119, 24, 24);
-        g.chk_particles = make_smooth_checkbox(hwnd, ID_CHK_PARTICLES, L"", 192, 163, 24, 24);
-        g.chk_cursor = make_smooth_checkbox(hwnd, ID_CHK_CURSOR, L"", 192, 207, 24, 24);
-        g.chk_widget = make_smooth_checkbox(hwnd, ID_CHK_WIDGET, L"", 192, 295, 24, 24);
+        g.chk_temp = make_smooth_checkbox(hwnd, ID_CHK_TEMP, L"", 192, 70, 24, 24);
+        g.chk_dns = make_smooth_checkbox(hwnd, ID_CHK_DNS, L"", 192, 108, 24, 24);
+        g.chk_particles = make_smooth_checkbox(hwnd, ID_CHK_PARTICLES, L"", 192, 146, 24, 24);
+        g.chk_cursor = make_smooth_checkbox(hwnd, ID_CHK_CURSOR, L"", 192, 184, 24, 24);
+        g.chk_widget = make_smooth_checkbox(hwnd, ID_CHK_WIDGET, L"", 192, 260, 24, 24);
 
         g.chk_overlay = make_smooth_checkbox(hwnd, ID_CHK_OVERLAY, L"Оверлей частиц на ПК", 16, 344, 214, 26);
         g.chk_cursor_overlay = make_smooth_checkbox(hwnd, ID_CHK_CURSOR_OVERLAY, L"След курсора на ПК", 16, 374, 214, 26);
         g.chk_game_mode = make_smooth_checkbox(hwnd, ID_CHK_GAME_MODE, L"Игровой режим (в трей)", 16, 406, 214, 28);
 
         g.btn_run_clean = make_smooth_button(hwnd, ID_BTN_RUN_CLEAN, L"Запустить", 270, 175, 190, 42);
+        g.btn_open_room = make_smooth_button(hwnd, ID_BTN_OPEN_ROOM, L"Открыть комнату", 270, 175, 230, 44);
 
         g.cmb_shape = CreateWindowW(
             L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL,
@@ -1133,8 +1684,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
         int id = static_cast<int>(dis->CtlID);
 
-        bool is_nav = (id >= ID_NAV_TEMP && id <= ID_NAV_WIDGET);
+        bool is_nav = (id >= ID_NAV_TEMP && id <= ID_NAV_ROOM);
         bool is_btn = (id == ID_BTN_RUN_CLEAN ||
+                       id == ID_BTN_OPEN_ROOM ||
                        id == ID_BTN_BG_PART_COLOR ||
                        id == ID_BTN_CUR_COLOR ||
                        (id >= ID_BTN_GRAD_C1 && id <= ID_BTN_TAB_COLOR) ||
@@ -1306,12 +1858,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (id == ID_TRAY_EXIT) {
             g.allow_close = true;
             DestroyWindow(hwnd);
-        } else if (id >= ID_NAV_TEMP && id <= ID_NAV_WIDGET) {
+        } else if (id >= ID_NAV_TEMP && id <= ID_NAV_ROOM) {
             g.current_tab = static_cast<TabId>(id - ID_NAV_TEMP);
             update_tab_visibility();
-            for (int i = 0; i < 6; ++i) InvalidateRect(g.nav_btns[i], nullptr, FALSE);
+            for (int i = 0; i < 7; ++i) InvalidateRect(g.nav_btns[i], nullptr, FALSE);
             RECT right_rc = { 240, 0, w, h };
             InvalidateRect(hwnd, &right_rc, FALSE);
+        } else if (id == ID_BTN_OPEN_ROOM) {
+            open_room_window(hwnd);
         } else if (id == ID_CHK_GAME_MODE) {
             set_game_mode(hwnd, !g.game_mode);
         } else if (id == ID_CHK_TEMP) {
@@ -1491,6 +2045,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             TextOutW(mem_dc, 535, 261, s3.c_str(), static_cast<int>(s3.size()));
             TextOutW(mem_dc, 535, 299, s4.c_str(), static_cast<int>(s4.size()));
             TextOutW(mem_dc, 535, 337, s5.c_str(), static_cast<int>(s5.size()));
+        } else if (g.current_tab == TAB_ROOM) {
+            std::wstring rinfo = L"Игрушек на ёлке: " + std::to_wstring(g.tree_toys.size());
+            TextOutW(mem_dc, 270, 240, rinfo.c_str(), static_cast<int>(rinfo.size()));
         }
 
         RECT desc_rc = { 270, h - 98, w - 28, h - 46 };
@@ -1514,6 +2071,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         UnregisterHotKey(hwnd, ID_HOTKEY_TOGGLE_OVERLAY);
         KillTimer(hwnd, 1);
         g.widget_image.reset();
+        if (g.room_hwnd) DestroyWindow(g.room_hwnd);
         if (g.overlay_hwnd) DestroyWindow(g.overlay_hwnd);
         if (g.hfont_title) DeleteObject(g.hfont_title);
         if (g.hfont_normal) DeleteObject(g.hfont_normal);
