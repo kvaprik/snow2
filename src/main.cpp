@@ -238,7 +238,7 @@ struct AppState {
     int widget_frame_tick = 0;
     GUID widget_frame_dim{};
 
-    // Уютная комната
+    // комната
     HWND room_hwnd = nullptr;
     bool box_open = false;
     bool garland_on_tree = true;
@@ -739,12 +739,12 @@ void draw_room_scene(Graphics& gr, int w, int h) {
     // Картина на стене справа от окна
     RectF pic(w * 0.385f, h * 0.22f, w * 0.11f, h * 0.18f);
     SolidBrush pic_frame(Color(255, 120, 78, 44));
-    gr.FillRectangle(&pic_frame, pic.X - 5, pic.Y - 5, pic.Width + 10, pic.Height + 10);
+    gr.FillRectangle(&pic_frame, pic.X - 5.0f, pic.Y - 5.0f, pic.Width + 10.0f, pic.Height + 10.0f);
     LinearGradientBrush pic_sky(PointF(pic.X, pic.Y), PointF(pic.X, pic.GetBottom()),
                               Color(255, 251, 146, 60), Color(255, 79, 70, 229));
     gr.FillRectangle(&pic_sky, pic);
     SolidBrush pic_hill(Color(255, 30, 41, 59));
-    gr.FillEllipse(&pic_hill, pic.X - 10, pic.GetBottom() - 28, pic.Width + 20, 36);
+    gr.FillEllipse(&pic_hill, pic.X - 10.0f, pic.GetBottom() - 28.0f, pic.Width + 20.0f, 36.0f);
 
     // Полка с книгами
     RectF shelf(w * 0.05f, h * 0.67f, w * 0.31f, 12.0f);
@@ -762,8 +762,8 @@ void draw_room_scene(Graphics& gr, int w, int h) {
     Pen stand_pen(Color(255, 212, 175, 55), 4.0f);
     gr.DrawLine(&stand_pen, lamp_x, wall_h, lamp_x, h * 0.42f);
     PointF shade[4] = {
-        { lamp_x - 24, h * 0.42f }, { lamp_x + 24, h * 0.42f },
-        { lamp_x + 36, h * 0.50f }, { lamp_x - 36, h * 0.50f }
+        { lamp_x - 24.0f, h * 0.42f }, { lamp_x + 24.0f, h * 0.42f },
+        { lamp_x + 36.0f, h * 0.50f }, { lamp_x - 36.0f, h * 0.50f }
     };
     SolidBrush shade_br(Color(245, 254, 240, 138));
     gr.FillPolygon(&shade_br, shade, 4);
@@ -924,10 +924,14 @@ void draw_room_scene(Graphics& gr, int w, int h) {
     // Освещение лампочек
     if (g.room_light == LIGHT_BULBS || g.room_light == LIGHT_BOTH) {
         SolidBrush lamp_glow(Color(245, 254, 240, 138));
-        gr.FillEllipse(&lamp_glow, lamp_x - 36.0f, h * 0.42f - 6.0f, 72.0f, 16.0f);
+        gr.FillEllipse(&lamp_glow,
+                       static_cast<REAL>(lamp_x - 36.0f),
+                       static_cast<REAL>(h * 0.42f - 6.0f),
+                       static_cast<REAL>(72.0f),
+                       static_cast<REAL>(16.0f));
         LinearGradientBrush warm(Point(0, 54), Point(0, h),
                                Color(52, 253, 224, 71), Color(6, 253, 224, 71));
-        gr.FillRectangle(&warm, 0.0f, 54.0f, static_cast<float>(w), h - 54.0f);
+        gr.FillRectangle(&warm, 0.0f, 54.0f, static_cast<float>(w), static_cast<float>(h - 54));
     }
 
     // Панель выбора игрушек при открытой коробке
